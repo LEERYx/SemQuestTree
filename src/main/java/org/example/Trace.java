@@ -160,7 +160,9 @@ public final class Trace {
     private static long sessionGen = 0;
 
     /** 当前线程归属的动作流会话（请求入口 begin，finally end；异步任务线程同样适用）。 */
-    private static final ThreadLocal<Session> CURRENT = new ThreadLocal<Session>();
+    /** 当前线程归属的会话；InheritableThreadLocal——并发下探的工作线程在构造时从发起线程链式继承会话
+     *  （递归扇出的孙线程同样继承），并发判定事件仍进同一会话事件流。 */
+    private static final ThreadLocal<Session> CURRENT = new InheritableThreadLocal<Session>();
 
     private Trace() { }
 

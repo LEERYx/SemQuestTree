@@ -221,6 +221,22 @@
   .dim-mini { flex: none; color: #5eead4; font-size: 11px; font-family: ui-monospace, Menlo, monospace;
     padding: 1px 7px; border: 1px solid #23303c; border-radius: 9px; }
 
+  /* 节点详情本层相关度（期望分 0~2 + 三档徽标） */
+  .mx-head { display: flex; align-items: baseline; gap: 8px; margin: 14px 0 6px;
+    font-size: 12px; color: #8b95a5; border-top: 1px dashed #2a323f; padding-top: 12px; }
+  .mx-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 12.5px; }
+  .mx-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #c9d2de; }
+  .mx-row .mx-score { flex: none; width: 36px; text-align: right; font-family: ui-monospace, Menlo, monospace; }
+  .mx-row .mx-bar { flex: none; width: 90px; height: 5px; background: #1d242f; border-radius: 3px; overflow: hidden; }
+  .mx-row .mx-fill { display: block; height: 100%; border-radius: 3px; }
+  .mx-tag { flex: none; font-size: 10.5px; padding: 1px 7px; border-radius: 9px; border: 1px solid #23303c; }
+  .mx-tag.s { color: #5eead4; }
+  .mx-tag.w { color: #e8b64c; }
+  .mx-tag.f { color: #6b7688; }
+  .mx-tag.n { color: #4a5568; border-style: dashed; }
+  .mx-off { font-size: 11.5px; color: #5b6472; margin: 4px 0 0; }
+  details.judge .mx-row { padding-left: 10px; }
+
   /* ── 开始页（全部表）────────────────────────────────────────── */
   #startView { flex: 1; overflow: auto; padding: 22px 28px 60px; }
   .start-sub { font-size: 12px; letter-spacing: 2px; color: #8b95a5; margin-bottom: 14px; }
@@ -460,6 +476,10 @@
       'detail.docDelFail': '删除失败',
       'detail.otherNoul': '兜底叶不参与判定请求（无判据）——本层无真实判据过门时落位于此',
       'detail.otherChoice': '兜底选项「以上都不符合」：本层无选项胜出，或胜出置信度低于采纳线 {gate} 时落位于此',
+      'detail.matrix': '本层相关度', 'detail.matrixEmpty': '（本层暂无矩阵对——新分支创建时自动补打分）',
+      'detail.matrixOff': '相关度矩阵未开启（dimMatrix=false 或缺 prompt.dim.pair 模板）',
+      'detail.relStrong': '强同域', 'detail.relWeak': '邻域', 'detail.relFar': '远隔', 'detail.relNone': '未评',
+      'detail.relUnscoredN': '未评 · {n}',
       'q.modeAdd': '落位 add', 'q.modeSearch': '检索 search',
       'q.subSingle': '单条', 'q.subBatch': '批量',
       'q.hintAddSingle': 'Enter 落位 · Shift+Enter 换行（换行属于内容）',
@@ -770,7 +790,7 @@
     expanded: new Set(), containers: {}, wraps: {}, selectedRow: null,
     addGate: 0.5, questGate: 0.3, choiceGate: 0.6, tinfo: null, growthEnabled: false,
     trace: { enabled: false, since: 0, timer: null },
-    allModels: [], modelBarInit: false };
+    allModels: [], modelBarInit: false, mName: null };
 
   const T0 = () => '/api/t/' + state.tid;
   const fmtScore = v => (typeof v === 'number' && !Number.isInteger(v)) ? v.toFixed(2) : String(v);
@@ -1509,6 +1529,7 @@
       state.ndName = info.leaf ? null : name;   // 节点直取响应的竞态守卫（选中已切换则丢弃）
       renderDetail(info);
       if (!info.leaf) loadNodeDocs(name);
+      loadMatrixPanel(name);
     } catch (e) {
       d.innerHTML = '<div class="error">' + esc(e) + '</div>';
     }
@@ -1617,6 +1638,62 @@
       if (state.ndName === name) {
         const list = $('#nd-list');
         if (list) list.innerHTML = '<div class="error">' + esc(e) + '</div>';
+      }
+    }
+  }
+
+  /** 节点详情「本层相关度」面板：所在层内其他分支按期望分降序（资格线两档徽标配色），
+   *  未评对折叠附后；异步追加不阻塞主详情，选中已切换则丢弃响应。 */
+  async function loadMatrixPanel(name) {
+    state.mName = name;
+    let host = document.getElementById('mx-panel');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'mx-panel';
+      $('#detail').appendChild(host);
+    }
+    host.innerHTML = '<div class="mx-head">' + esc(T('detail.matrix')) + '</div><div class="loading">…</div>';
+    try {
+      const mx = await api(T0() + '/matrix?name=' + encodeURIComponent(name));
+      if (state.mName !== name) return;
+      let html = '<div class="mx-head">' + esc(T('detail.matrix')) +
+          (mx.parent ? '<span class="dim">@ ' + esc(mx.parent) + '</span>' : '') + '</div>';
+      if (!mx.matrixOn || !mx.pairReady) {
+        html += '<div class="mx-off">' + esc(T('detail.matrixOff')) + '</div>';
+      } else {
+        const ns = mx.neighbors || [];
+        const scored = ns.filter(n => n.score != null);
+        const unscored = ns.filter(n => n.score == null);
+        if (!ns.length) {
+          html += '<div class="mx-off">' + esc(T('detail.matrixEmpty')) + '</div>';
+        } else {
+          for (const n of scored) {
+            const s = n.score;
+            const tag = s >= (mx.trimGate || 0) ? ['s', T('detail.relStrong'), '#5eead4']
+                : ['f', T('detail.relFar'), '#4a5568'];
+            html += '<div class="mx-row">' +
+                '<span class="name">' + esc(n.name) + '</span>' +
+                '<span class="mx-tag ' + tag[0] + '">' + esc(tag[1]) + '</span>' +
+                '<span class="mx-score">' + s.toFixed(2) + '</span>' +
+                '<span class="mx-bar"><span class="mx-fill" style="width:' + Math.max(2, Math.min(100, s / 2 * 100)) +
+                '%;background:' + tag[2] + '"></span></span></div>';
+          }
+          if (unscored.length) {
+            html += '<details class="judge"><summary>' + esc(Tf('detail.relUnscoredN', { n: unscored.length })) + '</summary>';
+            for (const n of unscored) {
+              html += '<div class="mx-row"><span class="name">' + esc(n.name) + '</span>' +
+                  '<span class="mx-tag n">' + esc(T('detail.relNone')) + '</span>' +
+                  '<span class="mx-score">—</span><span class="mx-bar"></span></div>';
+            }
+            html += '</details>';
+          }
+        }
+      }
+      host.innerHTML = html;
+    } catch (e) {
+      if (state.mName === name) {
+        host.innerHTML = '<div class="mx-head">' + esc(T('detail.matrix')) + '</div>' +
+            '<div class="error">' + esc(e) + '</div>';
       }
     }
   }
@@ -1796,6 +1873,7 @@
     'llm.decision': '⚖️', 'llm.docfilter': '🧹', 'llm.gen': '✍️',
     'act.add': '📥', 'act.quest': '🔍', 'act.rejudge': '🧪',
     'act.dim-check': '📏', 'act.grow-h': '🌿', 'act.grow-v': '🌲',
+    'act.reduce': '🌀',
     'act.rollback': '↩️', 'act.lift': '⬆️', 'act.sink': '⬇️'
   };
 
@@ -1862,14 +1940,16 @@
   /** 动作流页签默认展示的会话条数：超出折叠，点「全部会话」展开、再点收起。 */
   const TRACE_SESS_LIMIT = 10;
 
-  /** 缓存并重绘会话列表：按开始时间降序（新→旧，最新在最上）；默认只显最新 10 条，展开可看全部。 */
+  /** 缓存并重绘会话列表：只保留当前打开表的会话——回退按钮=本表栈顶，混入他表会话徒增找按钮成本，
+   *  seq 跨重启重置后全局列表新旧混杂更难辨认；按开始时间降序（新→旧），默认只显最新 10 条。 */
   function renderTraceSessions(sessions) {
-    traceCache = sessions.slice().sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    traceCache = sessions.filter((s) => !state.tid || s.tableId === state.tid)
+        .sort((a, b) => (b.ts || 0) - (a.ts || 0));
     paintTraceList();
   }
 
   /** 重绘会话列表：降序前 10 条（不足 10 条全显、0 条空态），顶部「全部会话/收起」切换；
-   *  回退按钮只出现在最新一条事件上；用户在顶部时新会话进入后保持看最新，上翻互不打扰。 */
+   *  回退按钮出现在本表栈顶快照会话上（后端标 rollbackable）；用户在顶部时新会话进入后保持看最新，上翻互不打扰。 */
   function paintTraceList() {
     const list = $('#traceList');
     const keep = list.scrollTop < 40;   // 降序新会话插入顶部，用户停在顶部时跟随看最新
@@ -1883,10 +1963,11 @@
       list.appendChild(more);
     }
     const shown = traceShowAll ? traceCache : traceCache.slice(0, TRACE_SESS_LIMIT);   // 降序前 10 = 最新 10 条
-    // 回退按钮只出现在最新一条事件上（变更类且未回退）——后端只认栈顶快照，其余一律不显
+    // 回退按钮：挂在后端标注 rollbackable 的会话上（= 本表快照栈顶 seq，与后端 rollback 只认栈顶严格对齐）——
+    // 不再依赖「全局最新一条」：检索/他表变更/回退本身等后续会话不再把按钮顶掉；旧后端无标记时退回旧行为
     const CHG = { add: 1, addBatch: 1, extend: 1 };
     const latest = traceCache[0];
-    const canRb = latest && CHG[latest.action] && !latest.rolledBack;
+    const legacyRb = latest && CHG[latest.action] && !latest.rolledBack && latest.rollbackable === undefined;
     for (const s of shown) {
       $('#traceEmpty').style.display = 'none';
       const row = document.createElement('div');
@@ -1894,6 +1975,7 @@
       const d = new Date(s.ts);
       const today = new Date().toDateString() === d.toDateString();
       const ts = (today ? '' : (d.getMonth() + 1) + '-' + d.getDate() + ' ') + d.toTimeString().slice(0, 8);
+      const rbable = s.rollbackable === true || (legacyRb && s === latest);
       row.innerHTML = '<span class="tr-ic">🗂</span>'
         + '<span class="tr-act">' + esc(s.action || '?') + '</span>'
         + '<span class="tr-ts">' + esc(ts) + '</span>'
@@ -1901,8 +1983,8 @@
         + '<span class="tr-cnt">' + esc(s.events || 0) + ' ' + esc(T('trace.eventsUnit')) + '</span>'
         + (s.tokens ? '<span class="tr-tok">Σ' + esc(s.tokens) + ' tok</span>' : '')
         + (s.rolledBack ? '<span class="rb-badge">' + esc(T('trace.rbBadge')) + '</span>' : '')
-        + (canRb && s === latest ? '<button class="btn tr-rb">⏪ ' + esc(T('trace.rb')) + '</button>' : '');
-      if (canRb && s === latest) row.querySelector('.tr-rb').onclick = (ev) => { ev.stopPropagation(); rollbackSession(s); };
+        + (rbable ? '<button class="btn tr-rb">⏪ ' + esc(T('trace.rb')) + '</button>' : '');
+      if (rbable) row.querySelector('.tr-rb').onclick = (ev) => { ev.stopPropagation(); rollbackSession(s); };
       row.onclick = () => openTraceSession(s.file || s.seq);
       list.appendChild(row);
     }
@@ -1917,7 +1999,7 @@
   async function rollbackSession(s) {
     if (!window.confirm(Tf('trace.rbConfirm', { title: s.title || s.action }))) return;
     try {
-      const out = await apiSend(T0() + '/api/t/' + encodeURIComponent(state.tid) + '/rollback', 'POST', { seq: s.seq });
+      const out = await apiSend(T0() + '/rollback', 'POST', { seq: s.seq });   // T0 已含 /api/t/<tid>，勿再重复拼接
       toast(T('trace.rbDone') + ' · ' + (out.docs ?? '') + ' docs');
       s.rolledBack = true;   // 本地即标，不等下轮轮询
       paintTraceList();

@@ -5,12 +5,19 @@ import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 
 /**
  * 问义树（SemQuestTree）：预制判据树当索引、noul 多选下行取代哈希定位的语义检索器。
@@ -94,6 +101,15 @@ public final class SemQuestTree {
         /** 类目意图题模板（{query}=检索原文、{criterion}=节点属性解释；prompt.quest.catscope 文件内容；null=禁用）。 */
         public final String catScopeCriterion;
 
+        /** 父⊇子包含验收题模板（{parentAdd}=父判据、{criterion}=子判据；prompt.dim.reduce.contain 文件内容；
+         * null=禁用降维验收）。 */
+        public final String reduceContainTemplate;
+
+        /** 相关度 pair 题模板（首行=instructions 含 {b}=对照侧「节点名：判据」标注文本；基准判据走 state.content，
+         * 后续 3 行=三档档位原文（索引 0/1/2），全文随 state.rule 共用、题内只留「：」前短标签；
+         * prompt.dim.pair 文件内容；null=矩阵打分禁用）。 */
+        public final String dimPairTemplate;
+
         /** 维度题模板（首行=instructions 含 {judge}=判据文本，后续 6 行=六档 criteria 选项描述；
          * growth.dim.question 文件内容，必配）。 */
         public final String dimTemplate;
@@ -113,7 +129,8 @@ public final class SemQuestTree {
                        String choiceAddRoot, String choiceAddNode,
                        String choiceSearchRoot, String choiceSearchNode,
                        String choiceOtherOption, String noulNoHan, String noulNoLatin,
-                       String docFilterCriterion, String dimTemplate, String catScopeCriterion) {
+                       String docFilterCriterion, String dimTemplate, String catScopeCriterion,
+                       String reduceContainTemplate, String dimPairTemplate) {
             this.noulAddInstructions = req(noulAddInstructions, "prompt.noul.add.instructions");
             this.noulSearchInstructions = req(noulSearchInstructions, "prompt.noul.search.instructions");
             this.noulSearchCriterion = req(noulSearchCriterion, "prompt.noul.search.criterion");
@@ -130,6 +147,10 @@ public final class SemQuestTree {
                     ? null : docFilterCriterion.trim();
             this.catScopeCriterion = catScopeCriterion == null || catScopeCriterion.trim().isEmpty()
                     ? null : catScopeCriterion.trim();
+            this.reduceContainTemplate = reduceContainTemplate == null || reduceContainTemplate.trim().isEmpty()
+                    ? null : reduceContainTemplate.trim();
+            this.dimPairTemplate = dimPairTemplate == null || dimPairTemplate.trim().isEmpty()
+                    ? null : dimPairTemplate.trim();
             this.dimTemplate = req(dimTemplate, "growth.dim.question");
         }
 
@@ -213,6 +234,51 @@ public final class SemQuestTree {
             return out;
         }
 
+        /** 父⊇子包含验收题（{parentAdd}=父判据、{criterion}=子判据）；模板未配置时调用方不应发起题。 */
+        public String reduceContain(String parentAdd, String criterion) {
+            return reduceContainTemplate
+                    .replace("{parentAdd}", parentAdd == null ? "" : parentAdd)
+                    .replace("{criterion}", criterion == null ? "" : criterion);
+        }
+
+        /** 相关度 pair 题 instructions：{b}=对照侧「节点名：判据」标注文本（基准判据在 state.content，调用方先截断超长判据）。 */
+        public String dimPairInstructions(String b) {
+            return dimPairTemplate.split("\n", 2)[0]
+                    .replace("{b}", b == null ? "" : b);
+        }
+
+        /** 相关度 pair 题三档锚点原文（模板非首行部分），须恰 3 行（索引=分值锚点 0/1/2，响应期望分直接入阵）。 */
+        public List<String> dimPairCriteria() {
+            List<String> out = new ArrayList<String>();
+            String[] lines = dimPairTemplate.split("\n");
+            for (int i = 1; i < lines.length; i++) {
+                if (!lines[i].trim().isEmpty()) out.add(lines[i].trim());
+            }
+            if (out.size() != 3)
+                throw new IllegalArgumentException("prompt.dim.pair 须首行 instructions + 3 行档位描述，当前描述 " + out.size() + " 行");
+            return out;
+        }
+
+        /** 逐题 criteria 短标签：取三档原文「：」前部分（共用判档标准走 state.rule，题内只需锚点标签）。 */
+        public List<String> dimPairLabels() {
+            List<String> out = new ArrayList<String>();
+            for (String line : dimPairCriteria()) {
+                int at = line.indexOf('：');
+                out.add(at > 0 ? line.substring(0, at).trim() : line);
+            }
+            return out;
+        }
+
+        /** 共用判档标准（dim-pair 请求 state.rule）：三档原文按行拼接，一次请求只下发一份。 */
+        public String dimPairRubric() {
+            StringBuilder sb = new StringBuilder();
+            for (String line : dimPairCriteria()) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(line);
+            }
+            return sb.toString();
+        }
+
         @Override
         public boolean equals(Object o) {
             if (!(o instanceof Prompts)) return false;
@@ -233,7 +299,9 @@ public final class SemQuestTree {
                         : docFilterCriterion.equals(p.docFilterCriterion))
                     && (catScopeCriterion == null ? p.catScopeCriterion == null
                         : catScopeCriterion.equals(p.catScopeCriterion))
-                    && dimTemplate.equals(p.dimTemplate);
+                    && dimTemplate.equals(p.dimTemplate)
+                    && (reduceContainTemplate == null ? p.reduceContainTemplate == null
+                        : reduceContainTemplate.equals(p.reduceContainTemplate));
         }
 
         @Override
@@ -251,7 +319,8 @@ public final class SemQuestTree {
             h = h * 31 + noulNoHan.hashCode();
             h = h * 31 + noulNoLatin.hashCode();
             return h * 31 + (docFilterCriterion == null ? 0 : docFilterCriterion.hashCode()) * 31
-                    + (catScopeCriterion == null ? 0 : catScopeCriterion.hashCode());
+                    + (catScopeCriterion == null ? 0 : catScopeCriterion.hashCode())
+                    + (reduceContainTemplate == null ? 0 : reduceContainTemplate.hashCode());
         }
     }
 
@@ -377,6 +446,8 @@ public final class SemQuestTree {
         // 命中时 matched 即子树全部真实叶（含兜底叶），docFilter 跳过——内容全量直接返回
         public String catScopeNode = null;
         public int catScopeDocs = 0;
+        /** 本次检索全程耗时 ms（含并发下探与 doc 过滤；缓存直出时保留首次值）——事件流/响应同源展示。 */
+        public long elapsedMs = 0;
 
         QuestReport(String query) {
             this.query = query;
@@ -445,6 +516,19 @@ public final class SemQuestTree {
     private volatile double questCatGate = 0.85d;      // 类目意图采纳线（宁缺勿滥：假阳性代价是返回全子树）
     private volatile int catScopeMaxDocs = 200;        // 类目命中子树 doc 数上限：超过需 confirm 确认后才全量返回
 
+    // ── 层满降维（dim-reduce）：层满时同层节点顺序分流进本次新抽的降维父分支，腾出层内名额 ──
+    private volatile boolean dimReduceOn = false;
+    private volatile double dimContainGate = 0.8d;     // 降维验收：父⊇子包含题采纳线
+    private volatile boolean dimCheckOn = true;        // 父维度验收开关：新父 dimScore 须小于簇内全部有分成员（父须更抽象）；关=只看 contain
+    private volatile int dimReduceBatch = 3;           // 抽父批次：一次给决策模型几个待收拢分支抽公共上位父
+    private volatile boolean dimSweepOn = false;       // 顺带收编：抽父验收后全层扫一遍 contain，过线者并入新父
+    private volatile boolean dimMatrixOn = false;      // 相关度矩阵打分开关（新分支创建时与同层预筛候选两两打分）
+    private volatile int dimMatrixMaxPairs = 0;        // 近邻上限 m 保险丝：候选对超此值取维度最近的 m 个（0=不限）
+
+    /** 相关度矩阵（DESIGN-dim-matrix-cluster）：层 parent → 对 key（按名字典序 a\u0001b）→ score 题期望分
+     *  原值 0.0~2.0 连续分数（不做离散化；分簇资格线=层内截尾均值，分簇时现算）。每层一份，生命周期随表。 */
+    private final Map<String, Map<String, Double>> dimMatrix = new LinkedHashMap<String, Map<String, Double>>();
+
     private SemQuestTree(SemNode root, DecisionBackend backend, double addGate,
                          double questGate, String ruleAdd, String ruleSearch) {
         this(root, backend, addGate, questGate, ruleAdd, ruleSearch, false, 0.6d);
@@ -502,7 +586,8 @@ public final class SemQuestTree {
         }
         SemNode root = parseNode((Map<?, ?>) m.get("root"));
         boolean choice = "choice".equals(m.get("mode"));
-        return new SemQuestTree(root, backend, addGate, questGate, ruleAdd, ruleSearch, choice, choiceGate);
+        SemQuestTree tree = new SemQuestTree(root, backend, addGate, questGate, ruleAdd, ruleSearch, choice, choiceGate);
+        return tree;
     }
 
     /** 新建空表树：只有 ROOT 节点（建树用右键加节点；choice 模式加子节点=加选项）。 */
@@ -741,6 +826,7 @@ public final class SemQuestTree {
             }
         }
         QuestReport rep = new QuestReport(query);
+        final long q0 = System.currentTimeMillis();   // 全程计时（含下探与 doc 过滤，报告/事件流带 elapsedMs）
         final Prompts ps = promptsOrThrow();
         LinkedHashSet<SemNode> matched = new LinkedHashSet<SemNode>();
         if (choiceMode) {
@@ -825,6 +911,7 @@ public final class SemQuestTree {
             rep.confirmRequired = true;
         }
         if (!rep.confirmRequired && questCacheCap > 0) cachePut(query, rep);
+        rep.elapsedMs = System.currentTimeMillis() - q0;   // 缓存直出路径在上面已 return，不覆盖首次耗时
         return rep;
     }
 
@@ -843,6 +930,301 @@ public final class SemQuestTree {
         return n;
     }
 
+    // ── 层满降维：分流决策 / 重挂 ──────────────────────────────
+
+    /** 判据维度打分（growth.dim.question 六档 score 题）：响应期望分即维度分（越高粒度越细）。
+     *  判据空返回 null；降维抽父维度验收的降级通道（reduce-check 随批维度题分缺席时单独补打，
+     *  正常路径已并入 reductionAccept 同请求）——抽父维度不再 −1 推导（用户拍板：假数据不可要，宁可无分）。 */
+    public Double dimScore(String judge) throws IOException {
+        if (judge == null || judge.trim().isEmpty()) return null;
+        final Prompts ps = promptsOrThrow();
+        LinkedHashMap<String, NoulSpec> qs = new LinkedHashMap<String, NoulSpec>();
+        qs.put("dim", ps.dimSpec(judge));
+        NoulReply r = ask("dim", null, judge, null, qs, new ArrayList<Step>());
+        return r.probs.get("dim");
+    }
+
+    /** 降维重挂：在 layerParent 层建公共父分支，把 group 节点整体迁移为其子节点（子树原样平移，落位不动）。
+     *  返回新父节点名；撞名/非法抛 IllegalArgumentException。 */
+    public String reparentUnder(String layerParent, String newName, String newAdd, List<String> group) {
+        SemNode np = addNode(layerParent, newName, newAdd);
+        SemNode parent = find(root, layerParent);
+        List<String> moved = new ArrayList<String>();
+        for (String g : group) {
+            SemNode child = find(root, g);
+            if (child == null || child == np) continue;
+            parent.children.remove(child);
+            np.children.add(child);
+            moved.add(g);
+        }
+        moveNodePairs(layerParent, np.name, moved);   // 簇内相关度随迁新层（复用不丢），成员行出原层
+        bustQuestCache();
+        return np.name;
+    }
+
+    /** 吸收式重挂（降维）：把 group 节点整体迁移到同层已有节点 absorbName 之下（不建新枝）。
+     *  用于抽父结果与组内某枝同名——模型语义上就是「该枝为父，其余枝并入」。 */
+    public void absorbUnder(String layerParent, String absorbName, List<String> group) {
+        SemNode np = find(root, absorbName);
+        if (np == null) throw new IllegalArgumentException("吸收目标不存在: " + absorbName);
+        SemNode parent = find(root, layerParent);
+        List<String> moved = new ArrayList<String>();
+        for (String g : group) {
+            SemNode child = find(root, g);
+            if (child == null || child == np) continue;
+            parent.children.remove(child);
+            np.children.add(child);
+            moved.add(g);
+        }
+        moveNodePairs(layerParent, absorbName, moved);   // 簇内相关度随迁新层（复用不丢），成员行出原层
+        bustQuestCache();
+    }
+
+    /** 簇相关度随迁（用户拍板「直接复用别丢了」）：group 成员整体迁入 target 层时，把成员两两对、
+     *  target 与成员的对、成员与 target 层现有成员（先前已挂者）的对分数从 layer 层矩阵搬入
+     *  target 层矩阵（viz 点进新层可见簇内相互相关度），再清除成员在 layer 层与剩余节点的行。
+     *  迁移的对不再重复存在于原层（搬不是拷）。 */
+    public boolean moveNodePairs(String layer, String target, List<String> group) {
+        boolean changed = false;
+        Map<String, Double> from = dimMatrix.get(layer);
+        if (from != null && !from.isEmpty()) {
+            Map<String, Double> to = dimMatrix.get(target);
+            if (to == null) dimMatrix.put(target, to = new LinkedHashMap<String, Double>());
+            SemNode tn = find(root, target);
+            List<String> all = new ArrayList<String>(group);
+            if (tn != null) {
+                for (SemNode c : tn.children) all.add(c.name);   // target 层现有成员一并纳入对迁移
+            }
+            all.add(target);
+            for (int i = 0; i < all.size(); i++) {
+                for (int j = i + 1; j < all.size(); j++) {
+                    String key = pairKey(all.get(i), all.get(j));
+                    Double v = from.remove(key);
+                    if (v != null) { to.put(key, v); changed = true; }
+                }
+            }
+        }
+        for (String g : group) {
+            if (removeNodePairs(layer, g)) changed = true;   // 成员与层内其余节点的对清除
+        }
+        return changed;
+    }
+
+    /** 降维 contain 验收一请求（noul 判定，与 add 判定同写法同标准）：父判据做 state（共用），组内每个子
+     *  一道父⊇子包含题，P(yes) 即判定置信度，编排层拿它与 dimContainGate 比较；同请求追加一道新父判据
+     *  的维度 score 题（key=dim，期望分即维度分——用户拍板：dim 不单独发题，共用 state 零额外请求）。
+     *  返回 {子名: P(包含), "dim": 维度分}；模板未配置返回空 map。 */
+    public Map<String, Double> reductionAccept(String parentAdd, List<String[]> children) throws IOException {
+        Map<String, Double> out = new LinkedHashMap<String, Double>();
+        if (prompts == null) return out;
+        final Prompts ps = promptsOrThrow();
+        if (ps.reduceContainTemplate == null) return out;
+        LinkedHashMap<String, NoulSpec> qs = new LinkedHashMap<String, NoulSpec>();
+        for (String[] c : children) {
+            if (c[1] == null || c[1].trim().isEmpty()) continue;
+            qs.put(c[0], new NoulSpec(c[0], ps.reduceContain(parentAdd, c[1]), c[1], ps.noulNoHan, ps.noulNoLatin));
+        }
+        if (dimCheckOn) qs.put("dim", ps.dimSpec(parentAdd));   // 维度题随批：新父判据同 state 同请求打分（混合题型 ask 已有 growth 先例）；dimCheck 关时不发题省 token
+        NoulReply r = ask("reduce-check", parentAdd, parentAdd, null, qs, new ArrayList<Step>());
+        out.putAll(r.probs);
+        return out;
+    }
+
+    /** 相关度矩阵就绪（prompt.dim.pair 模板已配置）——打分钩子与矩阵分簇的前置检查。 */
+    public boolean dimPairReady() {
+        return prompts != null && prompts.dimPairTemplate != null;
+    }
+
+    /** 读对分（期望分 0~2 原值）：未评返回 null，编排层按未评对走纯维度兜底。 */
+    public Double pairOf(String parent, String a, String b) {
+        Map<String, Double> m = dimMatrix.get(parent);
+        return m == null ? null : m.get(pairKey(a, b));
+    }
+
+    /** 层矩阵只读快照（编排层分簇用；key=pairKey，value=期望分 0~2）。 */
+    public Map<String, Double> matrixOf(String parent) {
+        Map<String, Double> m = dimMatrix.get(parent);
+        return m == null ? Collections.<String, Double>emptyMap() : Collections.unmodifiableMap(m);
+    }
+
+    /**
+     * 节点所在父层名（矩阵查询用）：ROOT 直下返回 "ROOT"，ROOT 自身/未找到返回 null。
+     * 兜底叶视为挂在其宿主节点下（与 find 的递归顺序一致）。
+     */
+    public String parentOf(String name) {
+        return name == null ? null : parentOf(root, name.trim());
+    }
+
+    private static String parentOf(SemNode n, String name) {
+        if (n.name.equals(name)) return null;   // ROOT 自身：无父层
+        for (SemNode c : n.children) {
+            if (c.name.equals(name)) return n.name;
+            String r = parentOf(c, name);
+            if (r != null) return r;
+        }
+        if (n.otherLeaf != null) {
+            if (n.otherLeaf.name.equals(name)) return n.name;
+            String r = parentOf(n.otherLeaf, name);
+            if (r != null) return r;
+        }
+        return null;
+    }
+
+    /**
+     * 本层相关度邻居视图（viz 节点详情展示）：节点所在层内其他有判据节点——已评对按期望分降序，
+     * 未评对按层序附后（score 缺省，矩阵稀疏区可见）。名字取自当前树活视图（删改残留行自动不展示）。
+     * 返回 {parent, neighbors:[{name, score?}]}；ROOT 自身/未找到节点 parent=null 邻居空。
+     */
+    public Map<String, Object> matrixView(String name) {
+        LinkedHashMap<String, Object> out = new LinkedHashMap<String, Object>();
+        List<Object> ns = new ArrayList<Object>();
+        out.put("neighbors", ns);
+        String nm = name == null ? null : name.trim();
+        String parent = nm == null ? null : parentOf(nm);
+        out.put("parent", parent);
+        if (parent == null || nm == null || find(root, nm) == null) return out;
+        Map<String, Double> m = dimMatrix.get(parent);
+        List<Object[]> scored = new ArrayList<Object[]>();   // [名字, 期望分]
+        List<String[]> unscored = new ArrayList<String[]>();
+        for (String[] n : branchView(parent)) {
+            if (n[0].equals(nm)) continue;
+            if (n[1] == null || n[1].trim().isEmpty()) continue;   // 无判据节点不参与打分
+            Double s = m == null ? null : m.get(pairKey(nm, n[0]));
+            if (s == null) unscored.add(n); else scored.add(new Object[]{n[0], s});
+        }
+        Collections.sort(scored, new Comparator<Object[]>() {
+            public int compare(Object[] a, Object[] b) { return Double.compare((Double) b[1], (Double) a[1]); }
+        });
+        for (Object[] s : scored) {
+            LinkedHashMap<String, Object> e = new LinkedHashMap<String, Object>();
+            e.put("name", s[0]);
+            e.put("score", s[1]);
+            ns.add(e);
+        }
+        for (String[] n : unscored) {
+            LinkedHashMap<String, Object> e = new LinkedHashMap<String, Object>();
+            e.put("name", n[0]);
+            ns.add(e);   // score 缺省：未评
+        }
+        return out;
+    }
+
+    /** 截尾均值（两端各去 10% 后取平均，对数不足 10 时不截尾）：稳健统计量，不因边界元素拉偏；
+     *  矩阵分簇资格线与 viz 矩阵面板配色共用。 */
+    public static double trimMean(Collection<Double> vals) {
+        if (vals == null || vals.isEmpty()) return 0d;
+        double[] a = new double[vals.size()];
+        int i = 0;
+        for (Double v : vals) a[i++] = v;
+        Arrays.sort(a);
+        int cut = a.length / 10;
+        double sum = 0;
+        int cnt = 0;
+        for (int j = cut; j < a.length - cut; j++) { sum += a[j]; cnt++; }
+        return cnt > 0 ? sum / cnt : 0d;
+    }
+
+    /**
+     * 相关度矩阵打分（DESIGN-dim-matrix-cluster §4）：newNode 与每个候选一道 score 题，
+     * 响应期望分原值直接入阵（0~2 连续分数，不做离散化）。一次请求全量打包（已拍板形态）：
+     * 基准判据（newNode「名字：判据」）与共用判档标准（rule=三档全文）各一份进 state，
+     * 题内只带对照侧判据与档位短标签——重复度与候选数无关，请求体不随层规模膨胀。
+     * 返回写入对数；矩阵未就绪 / 新分支或候选无判据 / 候选空返回 0。变更后由编排层落盘。
+     */
+    public int scoreMatrixPairs(String parent, String newNode, List<String[]> candidates) throws IOException {
+        if (prompts == null || prompts.dimPairTemplate == null) return 0;
+        final Prompts ps = promptsOrThrow();
+        SemNode nn = find(root, newNode);
+        if (nn == null || nn.add == null || nn.add.trim().isEmpty()) return 0;
+        if (candidates == null || candidates.isEmpty()) return 0;
+        List<String> crit = ps.dimPairLabels();
+        // 共用部分只发一份：基准判据进 state.content、三档全文进 state.rule，题内只带对照侧判据
+        // （短标签剔除描述后判档略宽，矩阵阈值按新基线复核）
+        String pivot = newNode + "：" + trunc(nn.add, 200);
+        String rubric = ps.dimPairRubric();
+        LinkedHashMap<String, NoulSpec> qs = new LinkedHashMap<String, NoulSpec>();
+        for (String[] c : candidates) {
+            if (c[0].equals(newNode)) continue;
+            if (c[1] == null || c[1].trim().isEmpty()) continue;   // 无判据节点无从对谈
+            qs.put(pairKey(newNode, c[0]),
+                    NoulSpec.score(ps.dimPairInstructions(c[0] + "：" + trunc(c[1], 200)), crit));
+        }
+        if (qs.isEmpty()) return 0;
+        NoulReply r = ask("dim-pair", newNode, pivot, rubric, qs, new ArrayList<Step>());
+        Map<String, Double> m = dimMatrix.get(parent);
+        if (m == null) dimMatrix.put(parent, m = new LinkedHashMap<String, Double>());
+        int wrote = 0;
+        for (Map.Entry<String, NoulSpec> e : qs.entrySet()) {
+            Double s = r.probs.get(e.getKey());
+            if (s == null) continue;
+            m.put(e.getKey(), Math.max(0.0d, Math.min(2.0d, s)));
+            wrote++;
+        }
+        return wrote;
+    }
+
+    /** 节点相关度行清除（被吸收/删除后不再独立参与本层矩阵）；有变更返回 true（编排层据此落盘）。 */
+    public boolean removeNodePairs(String parent, String name) {
+        Map<String, Double> m = dimMatrix.get(parent);
+        return m != null && stripPairs(m, name);
+    }
+
+    /** 节点相关度行清除（跨全部层——手工删子树涉及多层）；有变更返回 true（编排层据此落盘）。 */
+    public boolean removeNodePairsAny(String name) {
+        boolean changed = false;
+        for (Map<String, Double> m : dimMatrix.values()) {
+            if (stripPairs(m, name)) changed = true;
+        }
+        return changed;
+    }
+
+    /** 单层矩阵删含 name 的行（removeNodePairs/removeNodePairsAny 共用）。 */
+    private boolean stripPairs(Map<String, Double> m, String name) {
+        boolean changed = false;
+        Iterator<Map.Entry<String, Double>> it = m.entrySet().iterator();
+        while (it.hasNext()) {
+            String[] nm = it.next().getKey().split("\u0001", 2);
+            if (name.equals(nm[0]) || name.equals(nm[1])) { it.remove(); changed = true; }
+        }
+        return changed;
+    }
+
+    /** 矩阵序列化（编排层落盘 tables/<id>.json.matrix / 回退快照用）：{parent:{pairKey:期望分}}。 */
+    public String matrixJson() {
+        return Json.write(dimMatrix);
+    }
+
+    /** 矩阵回灌（启动加载）：文件缺失/结构非法静默跳过——丢矩阵退纯维度兜底，无害。 */
+    public void loadMatrixJson(String json) {
+        if (json == null || json.trim().isEmpty()) return;
+        try {
+            Map<String, Object> root = Json.parseObject(json);
+            for (Map.Entry<String, Object> e : root.entrySet()) {
+                if (!(e.getValue() instanceof Map)) continue;
+                Map<String, Double> m = new LinkedHashMap<String, Double>();
+                for (Map.Entry<?, ?> p : ((Map<?, ?>) e.getValue()).entrySet()) {
+                    if (p.getValue() instanceof Number) {
+                        m.put(String.valueOf(p.getKey()), ((Number) p.getValue()).doubleValue());
+                    }
+                }
+                dimMatrix.put(e.getKey(), m);
+            }
+        } catch (Exception ignore) {
+            // 坏损矩阵不阻断启动：退纯维度兜底
+        }
+    }
+
+    /** 对 key（按名字典序上三角，\u0001 分隔——名字不含控制字符）；编排层分簇建图同款使用。 */
+    public static String pairKey(String a, String b) {
+        return a.compareTo(b) < 0 ? a + "\u0001" + b : b + "\u0001" + a;
+    }
+
+    /** 文本截断（打分输入体量护栏）：超 max 以 … 收尾。 */
+    private static String trunc(String s, int max) {
+        String t = s == null ? "" : s.trim();
+        return t.length() <= max ? t : t.substring(0, max) + "…";
+    }
+
     /** 类目意图截断组配置热载应用；任一值变化即清查询缓存（截断口径变了旧报告不可信）并返回 true。
      *  实际生效还须 Prompts.catScopeCriterion 模板就位（未配置即禁用）。 */
     public boolean setQuestCatScope(boolean on, double gate, int maxDocs) {
@@ -852,6 +1234,56 @@ public final class SemQuestTree {
         catScopeMaxDocs = Math.max(1, maxDocs);
         if (changed) bustQuestCache();
         return changed;
+    }
+
+    /** 降维配置热置：只影响 add 侧降维编排，不触碰已缓存查询结果。 */
+    public void setDimReduce(boolean on, double containGate, boolean dimCheck, int batch) {
+        dimReduceOn = on;
+        dimContainGate = Math.min(1.0d, Math.max(0.0d, containGate));
+        dimCheckOn = dimCheck;
+        dimReduceBatch = Math.max(1, batch);
+    }
+
+    /** 顺带收编热置：只影响 add 侧降维编排，不触碰已缓存查询结果。 */
+    public void setDimSweep(boolean on) {
+        dimSweepOn = on;
+    }
+
+    /** 相关度矩阵配置热置（DESIGN-dim-matrix-cluster §4.2/§5 v2）：打分开关/近邻上限
+     *  保险丝（维度预筛窗口已废除——粒度差大不代表不相关）。分簇资格线（层内截尾均值）为统计量现算，
+     *  不落配置。只影响 add 侧编排与打分钩子，不触碰已缓存查询结果。 */
+    public void setDimMatrix(boolean on, int maxPairs) {
+        dimMatrixOn = on;
+        dimMatrixMaxPairs = Math.max(0, maxPairs);
+    }
+
+    /** 矩阵打分钩子开关（编排层 scoreNewBranch 前置检查，与 dimPairReady 叠加）。 */
+    public boolean dimMatrixOn() { return dimMatrixOn; }
+    
+    /** 近邻上限保险丝 m（候选对超此值取维度最近的 m 个；0=不限——一次请求全量打包已拍板）。 */
+    public int dimMatrixMaxPairs() { return dimMatrixMaxPairs; }
+
+    /** 父维度验收开关（编排层跳过维度判定用；关=contain 全过即挂入）。 */
+    public boolean dimCheckOn() { return dimCheckOn; }
+
+    /** 抽父批次大小（编排层凑批用）：一次给决策模型几个待收拢分支抽公共上位父。 */
+    public int dimReduceBatch() {
+        return dimReduceBatch;
+    }
+
+    /** 顺带收编开关（编排层用）：抽父验收后全层扫一遍 contain，过线者并入新父。 */
+    public boolean dimSweepOn() {
+        return dimSweepOn;
+    }
+
+    /** 父⊇子包含验收门（编排层比较用）。 */
+    public double dimContainGate() {
+        return dimContainGate;
+    }
+
+    /** 降维验收能力就绪（reduce-contain 模板已配置）——编排层开工前检查，缺失直接中止降维。 */
+    public boolean dimAcceptReady() {
+        return prompts != null && prompts.reduceContainTemplate != null;
     }
 
     /** doc 原文截断：超过 docFilterMaxLen 取前缀加省略号（判据只求判定相关性， 防长文撑爆单批）。 */
@@ -913,8 +1345,10 @@ public final class SemQuestTree {
                     if (names.length() > 0) names.append("、");
                     names.append(c.name);
                 }
-                rep.catScopeNode = names.toString();
-                rep.catScopeDocs = n;
+                synchronized (rep) {   // 并发下探多分支同时收编：合并语义（名单拼接+docs 累加），单分支行为不变
+                    rep.catScopeNode = (rep.catScopeNode == null ? "" : rep.catScopeNode + "、") + names;
+                    rep.catScopeDocs += n;
+                }
                 Map<String, Object> d = new LinkedHashMap<String, Object>();
                 d.put("node", names.toString());
                 d.put("query", clip(query));
@@ -925,16 +1359,75 @@ public final class SemQuestTree {
                 return;
             }
         }
-        boolean any = false;
+        List<SemNode> hits = new ArrayList<SemNode>();
         for (SemNode c : node.children) {
             Double p = r.probs.get(c.name);
-            if (p != null && p >= questGate) {
-                any = true;
-                descendQuest(c, query, matched, rep, steps, effRule);
-            }
+            if (p != null && p >= questGate) hits.add(c);
         }
-        if (!any && node.otherLeaf != null) {
-            matched.add(node.otherLeaf);   // 与落位镜像：本层无真实判据过门 →  命中该层兜底叶（add 同条件落位）
+        if (hits.isEmpty()) {
+            matched.add(node.otherLeaf);   // 与落位镜像：本层无真实判据过门 → 命中该层兜底叶（add 同条件落位）
+        } else if (hits.size() == 1) {
+            descendQuest(hits.get(0), query, matched, rep, steps, effRule);   // 单命中零开销串行
+        } else {
+            // 同层多命中并发下探（递归扇出：每分支一线程，下层多命中再各自扇出）；Trace 会话归属靠
+            // InheritableThreadLocal 随线程构造链式继承，工作线程里 record 的判定事件仍进当前会话。
+            // 各分支独立收集 matched/steps（非线程安全），join 后按分支顺序合并（保序=原串行语义）；
+            // LLM 往返秒级，线程开销可忽略；任一分支异常待全部 join 后冒泡（与串行同语义）
+            long par0 = System.currentTimeMillis();
+            final long[] branchMs = new long[hits.size()];
+            List<LinkedHashSet<SemNode>> parts = new ArrayList<LinkedHashSet<SemNode>>();
+            List<List<Step>> stepParts = new ArrayList<List<Step>>();
+            List<FutureTask<Void>> fts = new ArrayList<FutureTask<Void>>();
+            for (int i = 0; i < hits.size(); i++) {
+                final SemNode c = hits.get(i);
+                final int idx = i;
+                final LinkedHashSet<SemNode> part = new LinkedHashSet<SemNode>();
+                final List<Step> sp = new ArrayList<Step>();
+                parts.add(part);
+                stepParts.add(sp);
+                FutureTask<Void> ft = new FutureTask<Void>(new Callable<Void>() {
+                    public Void call() throws IOException {
+                        long b0 = System.currentTimeMillis();
+                        descendQuest(c, query, part, rep, sp, effRule);
+                        branchMs[idx] = System.currentTimeMillis() - b0;   // 各槽位独立写无竞争；get() 后可见
+                        return null;
+                    }
+                });
+                fts.add(ft);
+                Thread th = new Thread(ft, "quest-descend-" + c.name);
+                th.setDaemon(true);
+                th.start();
+            }
+            IOException err = null;
+            for (FutureTask<Void> ft : fts) {
+                try {
+                    ft.get();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    if (err == null) err = new IOException("并发下探中断", e);
+                } catch (ExecutionException e) {
+                    if (err == null) err = e.getCause() instanceof IOException
+                            ? (IOException) e.getCause() : new IOException(e.getCause());
+                }
+            }
+            long parallelMs = System.currentTimeMillis() - par0, serialMs = 0;
+            StringBuilder branchLine = new StringBuilder();
+            for (int i = 0; i < hits.size(); i++) {
+                matched.addAll(parts.get(i));   // 按分支顺序合并（保序）
+                steps.addAll(stepParts.get(i));
+                serialMs += branchMs[i];
+                branchLine.append(i > 0 ? " · " : "").append(hits.get(i).name).append(' ').append(branchMs[i]).append("ms");
+            }
+            if (err != null) throw err;   // 分支异常冒泡（其余分支已 join 完）
+            long savedMs = Math.max(0, serialMs - parallelMs);
+            Map<String, Object> pd = new LinkedHashMap<String, Object>();
+            pd.put("node", node.name);
+            pd.put("branches", branchLine.toString());
+            pd.put("serialMs", Long.valueOf(serialMs));
+            pd.put("parallelMs", Long.valueOf(parallelMs));
+            pd.put("savedMs", Long.valueOf(savedMs));
+            Trace.record(traceTag, "act.quest-parallel", "并发下探 " + hits.size() + " 分支 @ " + node.name
+                    + " · " + serialMs + "ms→" + parallelMs + "ms（省 " + savedMs + "ms）", pd, null, null, 0, 0, 0);
         }
     }
 

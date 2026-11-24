@@ -54,6 +54,21 @@ public interface CriterionGenerator {
     GrowthResult generateExtend(String parentName, String parentAdd, int totalDocs,
                                 List<String[]> siblings, List<String> samples) throws IOException;
 
+    /** 降维抽父：为待收拢分支组 group（每项 {name, add}，按 dimReduceBatch 凑批，一次给出多个分支）
+     *  提出 1 个公共上位父分支（{name, add}），层满腾名额用；语义无法归纳时 branches 返回空。 */
+    GrowthResult reduce(String parentName, int limit, List<String[]> group) throws IOException;
+
+    /**
+     * 降维抽父修订（自修正轮，DESIGN-dim-matrix-cluster §6）：上次提出的父分支（name/add）验收后有
+     * 未过线子分支 fails（每项 {name, add}），已过线子名 passed，why=上轮验收未过的具体原因
+     * （contain 各子 P 值一览，或维度验收未过的父/成员维度分对比——动态反馈防修订重蹈拼接覆辙）
+     * ——带反馈修订父分支属性解释，使其涵盖全部子分支；返回修订版（branches[0]={name, add}），
+     * 生成方认为无法修订时 branches 空。模板未配置（prompt.dim.fix 缺失）抛 IllegalStateException，
+     * 编排层跳过修订轮退回现状。
+     */
+    GrowthResult reduceFix(String parentName, int limit, String name, String add,
+                           List<String[]> fails, List<String> passed, String why) throws IOException;
+
     /** openrouter chat completions 通用生成（与决策端点同平台不同端点，同一把 key）。 */
     final class OpenRouterGenerator implements CriterionGenerator {
         private final String url;
@@ -62,13 +77,15 @@ public interface CriterionGenerator {
         private final int timeoutMs;
         private final String promptTemplate;   // growth.prompt 提示词文件内容（构造时读取）
         private final String extendTemplate;   // growth.extend.prompt 提示词文件内容（构造时读取）
+        private final String reduceTemplate;   // prompt.dim.reduce 提示词文件内容（构造时读取；null=降维禁用）
+        private final String reduceFixTemplate;   // prompt.dim.fix 提示词文件内容（构造时读取；null=修订轮跳过）
         private final int maxTokens;           // growth.maxTokens（<=0 = 不发 max_tokens，沿用模型默认）
         private final String thinking;         // growth.thinking（none/low/medium/high；空白 = 不发 reasoning）
         private final String traceTag;         // 动作流归属表 id（viz 🔎 追踪按表过滤）
 
         public OpenRouterGenerator(String url, String model, String apiKey, int timeoutMs, String promptPath,
                                    int maxTokens, String thinking, String extendPath,
-                                   String traceTag) {
+                                   String traceTag, String reducePath, String reduceFixPath) {
             this.url = url;
             this.model = model;
             this.apiKey = apiKey;
@@ -76,6 +93,10 @@ public interface CriterionGenerator {
             // 提示词正文全部来自提示词文件（代码零内置模板、零默认回退）：growth.prompt / growth.extend.prompt = 文件路径
             this.promptTemplate = PromptLoader.read("growth.prompt", promptPath);
             this.extendTemplate = PromptLoader.read("growth.extend.prompt", extendPath);
+            this.reduceTemplate = reducePath == null || reducePath.trim().isEmpty()
+                    ? null : PromptLoader.read("prompt.dim.reduce", reducePath);
+            this.reduceFixTemplate = reduceFixPath == null || reduceFixPath.trim().isEmpty()
+                    ? null : PromptLoader.read("prompt.dim.fix", reduceFixPath);
             this.maxTokens = maxTokens;
             this.thinking = thinking != null && !thinking.trim().isEmpty() ? thinking.trim() : null;
             this.traceTag = traceTag;
@@ -105,6 +126,39 @@ public interface CriterionGenerator {
                     .replace("{siblings}", siblingsBlock(siblings))
                     .replace("{samples}", samplesBlock(samples));
             return callModel("extend", parentName, prompt);
+        }
+
+        public GrowthResult reduce(String parentName, int limit, List<String[]> group) throws IOException {
+            if (reduceTemplate == null)
+                throw new IllegalStateException("降维提示词未配置: prompt.dim.reduce");
+            String prompt = reduceTemplate
+                    .replace("{parent}", parentName)
+                    .replace("{limit}", String.valueOf(limit))
+                    .replace("{group}", siblingsBlock(group));
+            return callModel("reduce", parentName, prompt);
+        }
+
+        public GrowthResult reduceFix(String parentName, int limit, String name, String add,
+                                      List<String[]> fails, List<String> passed, String why) throws IOException {
+            if (reduceFixTemplate == null)
+                throw new IllegalStateException("降维修订提示词未配置: prompt.dim.fix");
+            String prompt = reduceFixTemplate
+                    .replace("{parent}", parentName)
+                    .replace("{limit}", String.valueOf(limit))
+                    .replace("{name}", name)
+                    .replace("{add}", add == null ? "" : add)
+                    .replace("{fails}", siblingsBlock(fails))
+                    .replace("{passed}", passedBlock(passed))
+                    .replace("{why}", why == null || why.trim().isEmpty() ? "（原因缺失）" : why);
+            return callModel("reduce-fix", parentName, prompt);
+        }
+
+        /** 过线子名清单行（dim-fix 的 {passed} 占位符共用）。 */
+        private static String passedBlock(List<String> passed) {
+            StringBuilder sb = new StringBuilder();
+            if (passed == null || passed.isEmpty()) sb.append("（无）\n");
+            else for (String p : passed) sb.append("- ").append(p).append('\n');
+            return sb.toString();
         }
 
         /** 现有子分支清单行（两种生成的 {siblings} 占位符共用）。 */
@@ -141,11 +195,64 @@ public interface CriterionGenerator {
             return smp.toString();
         }
 
+        /** chat completions 单次请求的产物与账单（branches / groups 两种解析共用）。 */
+        final class PostOutcome {
+            String content;      // 剥栅栏后的正文
+            int inputTokens;
+            int outputTokens;
+            long latencyMs;
+        }
+
         /**
          * 共用请求与解析：发 chat completions、记 token 账单、剥栅栏、解析 branches（空/结构不符=无值得生长的区分）。
          * 动作流埋点（llm.gen）：完整请求/响应体取自 Http.LAST_POST 线程捕获；成功与失败都记。
          */
         private GrowthResult callModel(String kind, String parentName, String prompt) throws IOException {
+            PostOutcome po = postForContent(kind, parentName, prompt);
+            GrowthResult out = new GrowthResult();
+            out.latencyMs = po.latencyMs;
+            out.inputTokens = po.inputTokens;
+            out.outputTokens = po.outputTokens;
+            Map<String, Object> parsed = Json.parseObject(po.content);
+            Object arr = parsed.get("branches");
+            if (arr instanceof List) {
+                for (Object o : (List<?>) arr) {
+                    if (!(o instanceof Map)) continue;
+                    Object n = ((Map<?, ?>) o).get("name");
+                    // add = 属性解释（生成提示词要求的新键）；兼容生成模型沿用旧键 yes 的情况
+                    Object y = ((Map<?, ?>) o).get("add");
+                    if (!(y instanceof String)) y = ((Map<?, ?>) o).get("yes");
+                    if (n instanceof String && !((String) n).trim().isEmpty()
+                            && y instanceof String && !((String) y).trim().isEmpty()) {
+                        out.branches.add(new String[]{((String) n).trim(), ((String) y).trim()});
+                    }
+                }
+            }   // 空或结构不符：视为无值得生长的区分
+
+            // 动作流：生成调用成功事件（判据生成 grow / 延伸生成 extend / 降维抽父 reduce）
+            Map<String, Object> d = new java.util.LinkedHashMap<String, Object>();
+            d.put("kind", kind);
+            d.put("model", model);
+            d.put("parent", parentName);
+            List<Map<String, Object>> brs = new ArrayList<Map<String, Object>>();
+            for (String[] b : out.branches) {
+                Map<String, Object> bm = new java.util.LinkedHashMap<String, Object>();
+                bm.put("name", b[0]);
+                bm.put("add", b[1]);
+                brs.add(bm);
+            }
+            d.put("branches", brs);
+            String[] cap = Http.LAST_POST.get();
+            Trace.record(traceTag, "llm.gen", genKindLabel(kind)
+                    + " @ " + parentName + "（" + out.branches.size() + " 候选）",
+                    d, cap == null ? null : cap[1], cap == null ? null : cap[2],
+                    out.inputTokens, out.outputTokens, out.latencyMs);
+            return out;
+        }
+
+        /** 共用请求与账单：发 chat completions、剥栅栏返回正文（PostOutcome 带回账单）；失败记 llm.gen
+         *  失败埋点后原样抛出——branches / groups 两种解析各自负责成功埋点。 */
+        private PostOutcome postForContent(String kind, String parentName, String prompt) throws IOException {
             Map<String, Object> m0 = new java.util.LinkedHashMap<String, Object>();
             m0.put("role", "user");
             m0.put("content", prompt);
@@ -166,15 +273,15 @@ public interface CriterionGenerator {
             long start = System.nanoTime();
             try {
                 String resp = Http.post(url, apiKey, Json.write(body), timeoutMs);
-                GrowthResult out = new GrowthResult();
-                out.latencyMs = (System.nanoTime() - start) / 1_000_000L;
+                PostOutcome po = new PostOutcome();
+                po.latencyMs = (System.nanoTime() - start) / 1_000_000L;
                 Map<String, Object> ro = Json.parseObject(resp);
                 Object usage = ro.get("usage");
                 if (usage instanceof Map) {
                     Object p = ((Map<?, ?>) usage).get("prompt_tokens");
                     Object c = ((Map<?, ?>) usage).get("completion_tokens");
-                    if (p instanceof Number) out.inputTokens = ((Number) p).intValue();
-                    if (c instanceof Number) out.outputTokens = ((Number) c).intValue();
+                    if (p instanceof Number) po.inputTokens = ((Number) p).intValue();
+                    if (c instanceof Number) po.outputTokens = ((Number) c).intValue();
                 }
                 Object choices = ro.get("choices");
                 if (!(choices instanceof List) || ((List<?>) choices).isEmpty()) {
@@ -198,42 +305,8 @@ public interface CriterionGenerator {
                             + ("length".equals(finish)
                             ? "：疑被 growth.maxTokens 截断（只出了思维链没出正文），调大 growth.maxTokens 或收紧 growth.thinking" : ""));
                 }
-                content = stripFences(content.trim());
-                Map<String, Object> parsed = Json.parseObject(content);
-                Object arr = parsed.get("branches");
-                if (arr instanceof List) {
-                    for (Object o : (List<?>) arr) {
-                        if (!(o instanceof Map)) continue;
-                        Object n = ((Map<?, ?>) o).get("name");
-                        // add = 属性解释（生成提示词要求的新键）；兼容生成模型沿用旧键 yes 的情况
-                        Object y = ((Map<?, ?>) o).get("add");
-                        if (!(y instanceof String)) y = ((Map<?, ?>) o).get("yes");
-                        if (n instanceof String && !((String) n).trim().isEmpty()
-                                && y instanceof String && !((String) y).trim().isEmpty()) {
-                            out.branches.add(new String[]{((String) n).trim(), ((String) y).trim()});
-                        }
-                    }
-                }   // 空或结构不符：视为无值得生长的区分
-
-                // 动作流：生成调用成功事件（判据生成 grow / 延伸生成 extend）
-                Map<String, Object> d = new java.util.LinkedHashMap<String, Object>();
-                d.put("kind", kind);
-                d.put("model", model);
-                d.put("parent", parentName);
-                List<Map<String, Object>> brs = new ArrayList<Map<String, Object>>();
-                for (String[] b : out.branches) {
-                    Map<String, Object> bm = new java.util.LinkedHashMap<String, Object>();
-                    bm.put("name", b[0]);
-                    bm.put("add", b[1]);
-                    brs.add(bm);
-                }
-                d.put("branches", brs);
-                String[] cap = Http.LAST_POST.get();
-                Trace.record(traceTag, "llm.gen", ("extend".equals(kind) ? "延伸生成" : "判据生成")
-                        + " @ " + parentName + "（" + out.branches.size() + " 候选）",
-                        d, cap == null ? null : cap[1], cap == null ? null : cap[2],
-                        out.inputTokens, out.outputTokens, out.latencyMs);
-                return out;
+                po.content = stripFences(content.trim());
+                return po;
             } catch (IOException e) {
                 Map<String, Object> d = new java.util.LinkedHashMap<String, Object>();
                 d.put("kind", kind);
@@ -241,11 +314,17 @@ public interface CriterionGenerator {
                 d.put("parent", parentName);
                 d.put("error", String.valueOf(e.getMessage()));
                 String[] cap = Http.LAST_POST.get();
-                Trace.record(traceTag, "llm.gen", ("extend".equals(kind) ? "延伸生成失败" : "判据生成失败")
-                        + " @ " + parentName, d, cap == null ? null : cap[1], cap == null ? null : cap[2],
+                Trace.record(traceTag, "llm.gen", genKindLabel(kind) + "失败 @ " + parentName,
+                        d, cap == null ? null : cap[1], cap == null ? null : cap[2],
                         0, 0, (System.nanoTime() - start) / 1_000_000L);
                 throw e;
             }
+        }
+
+        /** llm.gen 埋点文案（grow/extend/reduce 三种生成共用）。 */
+        private static String genKindLabel(String kind) {
+            return "extend".equals(kind) ? "延伸生成"
+                    : "reduce".equals(kind) ? "降维抽父" : "判据生成";
         }
 
         /** 剥 markdown 代码栅栏（```json … ```）：部分模型爱包一层。 */
@@ -271,6 +350,24 @@ public interface CriterionGenerator {
         public GrowthResult generateExtend(String parentName, String parentAdd, int totalDocs,
                                            List<String[]> siblings, List<String> samples) {
             return mockBranch(siblings, samples);
+        }
+
+        public GrowthResult reduce(String parentName, int limit, List<String[]> group) {
+            GrowthResult out = new GrowthResult();
+            if (group == null || group.isEmpty()) return out;   // mock：组内首名加「总类」后缀做父名，判据为全组判据拼接（mock 判定沙箱用）
+            StringBuilder add = new StringBuilder("涵盖");
+            for (String[] g : group) add.append(g[1] == null ? g[0] : g[1]).append("；");
+            out.branches.add(new String[]{group.get(0)[0] + "总类", add.toString()});
+            return out;
+        }
+
+        public GrowthResult reduceFix(String parentName, int limit, String name, String add,
+                                      List<String[]> fails, List<String> passed, String why) {
+            GrowthResult out = new GrowthResult();   // mock 修订：原父判据追加未过线子判据（mock 按子串匹配可验收通过；why 不参与 mock 组装）
+            StringBuilder sb = new StringBuilder(add == null ? "" : add);
+            for (String[] f : fails) sb.append("；含").append(f[1] == null ? f[0] : f[1]);
+            out.branches.add(new String[]{name, sb.toString()});
+            return out;
         }
 
         /** 两种生成的共用 mock 语义：样本尾三字做名字，与现有分支重名视作已覆盖（返回空=闭环终止）。 */

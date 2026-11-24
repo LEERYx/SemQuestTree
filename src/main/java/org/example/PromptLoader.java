@@ -16,6 +16,7 @@ import java.nio.file.Paths;
  * prompt.noul.search.criterion、prompt.noul.search.query、prompt.noul.no.{han,latin}、
  * prompt.choice.{add.root,add.node,other}；
  * 可选分野键：prompt.noul.search.instructions、prompt.choice.search.{root,node}——未配置即继承 add 侧同键；
+ * 可选降维键：prompt.dim.reduce.contain / prompt.dim.pair——未配置即禁用对应子机制；
  * 可选生长键：growth.prompt、growth.extend.prompt——真实后端生长/延伸必配（生成器构造时读取），
  * mock 后端走 MockGenerator 不读文件。
  */
@@ -76,7 +77,9 @@ final class PromptLoader {
                 read("prompt.noul.no.latin", cfg.get("prompt.noul.no.latin", null)),
                 readOptional("prompt.docfilter.criterion", cfg.get("prompt.docfilter.criterion", null)),
                 read("growth.dim.question", cfg.get("growth.dim.question", null)),
-                readOptional("prompt.quest.catscope", cfg.get("prompt.quest.catscope", null)));
+                readOptional("prompt.quest.catscope", cfg.get("prompt.quest.catscope", null)),
+                readOptional("prompt.dim.reduce.contain", cfg.get("prompt.dim.reduce.contain", null)),
+                readOptional("prompt.dim.pair", cfg.get("prompt.dim.pair", null)));
     }
 
     /** 树级规则（建表默认与热载置换共用）：prompt.rule.{add,search} 配置的提示词文件内容，必配。 */

@@ -148,3 +148,37 @@ questCatScope=true
 questCatGate=0.65
 questCatScope.maxDocs=200
 prompt.quest.catscope=prompts/cat-scope-prompt.txt
+
+# ── 层满降维（dim-reduce）──
+# 横向生长时层内分支数达 growth.maxBranches 上限且新内容落兜底：argmax 落座分簇降维——
+# ① 全层分簇：矩阵路径=截尾均值资格线+唯一 argmax 最强伙伴+分值降序落座（不硬分允许落单，
+# 0 批退化纯维度 θ 断裂切批），分簇结果记动作流；
+# ② 逐批点火（分簇即定本层走向，批内不再逐个分流并入已有父）：整批抽公共上位父分支，然后全簇
+# 验收——contain 每轮簇内全部成员一次问一遍（P ≥ dimContainGate）且新父判据维度真打分小于簇内
+# 全部有分成员（父须更抽象；维度 −1 推导已废除，打分失败不存假分）才整批挂入新父；全过才过
+# （不做局部挂入），未全过走判据修订（≤ max(2, floor(簇内节点数/2)) 轮，每轮修订后全簇重验），
+# 达上限仍不过整批弃置留层；③ 顺带收编（dimSweep 开且点火成功）：层内剩余合格节点一次批量
+# 包含题扫描，过线全部并入新父。簇内成员挂入新父时相互相关度随迁新层矩阵（点进子节点可见）。
+# 降维父列表仅装本次新抽父、按层隔离，上层历史节点不入列；默认开，模板缺省即禁用。
+dimReduce=true
+dimContainGate=0.8
+# 父维度验收开关（默认 true）：新父 dimScore 须小于簇内全部有分成员（父须更抽象，防拼接上位）；
+# false=跳过维度验收只看 contain，contain 全过即挂入新父；关时 reduce-check 不发维度题省 token
+dimCheck=true
+dimReduceBatch=3
+dimSweep=true
+prompt.dim.reduce=prompts/reduce-prompt.txt
+prompt.dim.reduce.contain=prompts/reduce-contain-prompt.txt
+
+# ── 相关度矩阵×维度双信号分簇（DESIGN-dim-matrix-cluster）──
+# 新分支创建时（手工加分支/生长/延伸/降维抽父四来源）与同层预筛候选两两打分：state=全层节点
+# 清单相对参照，一次请求全量打包 N 道 score 题（三档：远隔=关系小/邻域=居中/强同域=大），
+# 期望分 0~2 原值入阵 tables/<id>.json.matrix（重启回灌，回退/删节点/删表清理）。
+# 分簇资格线=层内已打分对分数的截尾均值（相对统计量，无绝对基线）：每节点取唯一最强伙伴
+# （argmax，平局按名字典序），首选分值降序落座——互为最强建批/首选已入批有空位加入/否则
+# 落单（不硬分，留层等 sweep 收编）；矩阵 0 批整层退化纯维度兜底。抽父验收=全簇 contain+
+# 维度真打分，全过才过（整批挂入或整批弃置）；簇内成员挂入新父时相关度随迁新层（复用不丢）。
+dimMatrix=false
+dimMatrixMaxPairs=0
+prompt.dim.pair=prompts/dim-pair-question.txt
+prompt.dim.fix=prompts/dim-fix-prompt.txt
