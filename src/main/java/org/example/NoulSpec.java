@@ -51,15 +51,14 @@ public final class NoulSpec {
      */
     public NoulSpec(String instructions, String yes, String noSeed,
                     String noHanTemplate, String noLatinTemplate) {
-        if (instructions == null || instructions.trim().isEmpty())
-            throw new IllegalArgumentException("instructions 不能为空");
         if (yes == null || yes.trim().isEmpty())
             throw new IllegalArgumentException("yes 判据不能为空");
         if (noHanTemplate == null || noHanTemplate.trim().isEmpty())
             throw new IllegalArgumentException("no 侧模板（prompt.noul.no.han）不能为空");
         if (noLatinTemplate == null || noLatinTemplate.trim().isEmpty())
             throw new IllegalArgumentException("no 侧模板（prompt.noul.no.latin）不能为空");
-        this.instructions = instructions;
+        // instructions 为空时回退 yes 判据文本（openrouter/bailian 只发 yes；jev/respan 方言下发判据题面作指令）
+        this.instructions = instructions == null || instructions.trim().isEmpty() ? yes : instructions;
         this.yes = yes;
         this.no = autoNo(noSeed == null || noSeed.trim().isEmpty() ? yes : noSeed.trim(),
                 noHanTemplate, noLatinTemplate);

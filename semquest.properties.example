@@ -69,13 +69,11 @@ growth.extend.prompt=prompts/growth-extend-prompt.txt
 # 全部必配：键值缺失/文件不可读/内容空白 → 服务启动失败（代码零内置文本，不给任何默认回退）；
 # 热载：保存即应用到全部表并清空查询缓存；热载时装载失败保留旧值。
 # 占位符：{name}=分支名、{node}=层节点名、{yes}=判据原文、{query}=查询原文
-# noul instructions 仅 jev / respan 方言下发；openrouter（非 respan）与百炼下发的是判据文本（含 criterion 包裹）
+# noul 判定题面（criterion 包裹）即发往所有方言的正文；openrouter/bailian 只发它，jev/respan 以它兼任 instructions
 # 规则（state.rule；建表默认值；热载仅置换仍等于上次应用文本的表，已自定义的不动）
 # 语义分野：add 的判据=类别含义（内容是否属此类）；search 的判据=关联性（查询与该类内容的相关程度，不做归类）
 prompt.rule.add=prompts/rule-add.txt
 prompt.rule.search=prompts/rule-search.txt
-# noul instructions（questions{name}.instructions；{name}=分支名）
-prompt.noul.add.instructions=prompts/noul-add-instructions.txt
 # 落位判据包裹（判据=类别含义，落位侧把含义转成判定任务；choice 落位不套用）
 prompt.noul.add.criterion=prompts/noul-add-criterion.txt
 # 检索判据包裹（判定前对判据文本套模板；{yes}=判据原文、{name}=分支名）
@@ -97,7 +95,6 @@ prompt.noul.no.latin=prompts/noul-no-latin.txt
 prompt.noul.search.query=prompts/noul-search-query.txt
 
 # 可选分野键：检索侧用不同文案时才配，未配置即继承 add 侧同键（文件仍须可读）
-#prompt.noul.search.instructions=prompts/noul-search-instructions.txt
 #prompt.choice.search.root=prompts/choice-search-root.txt
 #prompt.choice.search.node=prompts/choice-search-node.txt
 

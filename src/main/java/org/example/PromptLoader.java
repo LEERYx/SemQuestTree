@@ -12,10 +12,10 @@ import java.nio.file.Paths;
  * <p>代码内不保留任何内置提示词文本与默认回退：必配键路径未配置、文件不可读或内容空白即抛
  * IllegalStateException，由调用方决定 fail-fast（服务启动）或保留旧值（配置热载）。
  *
- * <p>必配键：prompt.rule.{add,search}、prompt.noul.add.instructions、prompt.noul.add.criterion、
+ * <p>必配键：prompt.rule.{add,search}、prompt.noul.add.criterion、
  * prompt.noul.search.criterion、prompt.noul.search.query、prompt.noul.no.{han,latin}、
  * prompt.choice.{add.root,add.node,other}；
- * 可选分野键：prompt.noul.search.instructions、prompt.choice.search.{root,node}——未配置即继承 add 侧同键；
+ * 可选分野键：prompt.choice.search.{root,node}——未配置即继承 add 侧同键；
  * 可选降维键：prompt.dim.reduce.contain / prompt.dim.pair——未配置即禁用对应子机制；
  * 可选生长键：growth.prompt、growth.extend.prompt——真实后端生长/延伸必配（生成器构造时读取），
  * mock 后端走 MockGenerator 不读文件。
@@ -56,18 +56,13 @@ final class PromptLoader {
 
     /** semquest.properties → 判定提示词（全部来自 prompt.* 配置的提示词文件，代码零内置文本）。 */
     static SemQuestTree.Prompts of(Config cfg) {
-        String noulAdd = read("prompt.noul.add.instructions", cfg.get("prompt.noul.add.instructions", null));
         String choiceRoot = read("prompt.choice.add.root", cfg.get("prompt.choice.add.root", null));
         String choiceNode = read("prompt.choice.add.node", cfg.get("prompt.choice.add.node", null));
-        String noulSearch = readOptional("prompt.noul.search.instructions",
-                cfg.get("prompt.noul.search.instructions", null));
-        if (noulSearch == null) noulSearch = noulAdd;
         String searchRoot = readOptional("prompt.choice.search.root", cfg.get("prompt.choice.search.root", null));
         if (searchRoot == null) searchRoot = choiceRoot;
         String searchNode = readOptional("prompt.choice.search.node", cfg.get("prompt.choice.search.node", null));
         if (searchNode == null) searchNode = choiceNode;
         return new SemQuestTree.Prompts(
-                noulAdd, noulSearch,
                 read("prompt.noul.search.criterion", cfg.get("prompt.noul.search.criterion", null)),
                 read("prompt.noul.add.criterion", cfg.get("prompt.noul.add.criterion", null)),
                 read("prompt.noul.search.query", cfg.get("prompt.noul.search.query", null)),

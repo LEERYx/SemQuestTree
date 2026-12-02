@@ -74,9 +74,6 @@ public final class SemQuestTree {
      */
     public static final class Prompts {
 
-        /** noul 题目 instructions 模板（{name}=分支名）。 */
-        public final String noulAddInstructions;
-        public final String noulSearchInstructions;
         /** noul 判据包裹模板（{add}=属性解释、{name}=分支名）：落位侧 addCriterion（add 判据模板）、检索侧 searchCriterion（search 判据模板）。
          *  判据本体是单份属性解释，两侧模板各投影一次——add 侧正常判定姿态，search 侧卑微姿态（沾边即算）；no 判据由 no 模板对包裹后判据现场推导。 */
         public final String noulSearchCriterion;
@@ -124,15 +121,12 @@ public final class SemQuestTree {
          *                    score 题六档各一选项一次打分，响应期望分即维度分；不传父节点/递进约束，
          *                    child > parent 由调用方比较）
          */
-        public Prompts(String noulAddInstructions, String noulSearchInstructions,
-                       String noulSearchCriterion, String noulAddCriterion, String noulSearchQuery,
+        public Prompts(String noulSearchCriterion, String noulAddCriterion, String noulSearchQuery,
                        String choiceAddRoot, String choiceAddNode,
                        String choiceSearchRoot, String choiceSearchNode,
                        String choiceOtherOption, String noulNoHan, String noulNoLatin,
                        String docFilterCriterion, String dimTemplate, String catScopeCriterion,
                        String reduceContainTemplate, String dimPairTemplate) {
-            this.noulAddInstructions = req(noulAddInstructions, "prompt.noul.add.instructions");
-            this.noulSearchInstructions = req(noulSearchInstructions, "prompt.noul.search.instructions");
             this.noulSearchCriterion = req(noulSearchCriterion, "prompt.noul.search.criterion");
             this.noulAddCriterion = req(noulAddCriterion, "prompt.noul.add.criterion");
             this.noulSearchQuery = req(noulSearchQuery, "prompt.noul.search.query");
@@ -166,12 +160,6 @@ public final class SemQuestTree {
             if (s == null || s.trim().isEmpty())
                 throw new IllegalArgumentException("判定提示词缺失: " + key + "（须指向提示词文件）");
             return s.trim();
-        }
-
-        /** noul 题目 instructions：按任务侧别取模板，{name} 替换为分支名。 */
-        public String noulInstructions(Task task, String name) {
-            String tpl = task == Task.ADD ? noulAddInstructions : noulSearchInstructions;
-            return tpl.replace("{name}", name);
         }
 
         /** noul 落位判据包裹：属性解释 → add 判据任务（{add}/{name} 可用；choice 不套用）。 */
@@ -283,9 +271,7 @@ public final class SemQuestTree {
         public boolean equals(Object o) {
             if (!(o instanceof Prompts)) return false;
             Prompts p = (Prompts) o;
-            return noulAddInstructions.equals(p.noulAddInstructions)
-                    && noulSearchInstructions.equals(p.noulSearchInstructions)
-                    && noulSearchCriterion.equals(p.noulSearchCriterion)
+            return noulSearchCriterion.equals(p.noulSearchCriterion)
                     && noulAddCriterion.equals(p.noulAddCriterion)
                     && noulSearchQuery.equals(p.noulSearchQuery)
                     && choiceAddRoot.equals(p.choiceAddRoot)
@@ -306,9 +292,7 @@ public final class SemQuestTree {
 
         @Override
         public int hashCode() {
-            int h = noulAddInstructions.hashCode();
-            h = h * 31 + noulSearchInstructions.hashCode();
-            h = h * 31 + noulSearchCriterion.hashCode();
+            int h = noulSearchCriterion.hashCode();
             h = h * 31 + noulAddCriterion.hashCode();
             h = h * 31 + noulSearchQuery.hashCode();
             h = h * 31 + choiceAddRoot.hashCode();
@@ -673,7 +657,7 @@ public final class SemQuestTree {
         LinkedHashMap<String, NoulSpec> qs = new LinkedHashMap<String, NoulSpec>();
         for (SemNode c : node.children) {
             // add 判据 = addCriterion 模板包裹属性解释；no 判据由 no 模板对裸属性解释现场推导（不存储）
-            qs.put(c.name, new NoulSpec(ps.noulInstructions(Task.ADD, c.name), ps.addCriterion(c.add, c.name),
+            qs.put(c.name, new NoulSpec(null, ps.addCriterion(c.add, c.name),
                     c.add, ps.noulNoHan, ps.noulNoLatin));
         }
         // 兜底叶不进请求
@@ -1322,7 +1306,7 @@ public final class SemQuestTree {
         boolean catProbe = catScopeOn && ps.catScopeCriterion != null;
         for (SemNode c : node.children) {   // 兜底叶不参与检索
             // search 判据 = searchCriterion 模板包裹属性解释（卑微姿态：沾边即 算）；no 判据对裸属性解释现场推导
-            qs.put(c.name, new NoulSpec(ps.noulInstructions(Task.SEARCH, c.name), ps.criterion(Task.SEARCH, c.add, c.name),
+            qs.put(c.name, new NoulSpec(null, ps.criterion(Task.SEARCH, c.add, c.name),
                     c.add, ps.noulNoHan, ps.noulNoLatin));
             if (catProbe) {
                 qs.put(CAT_PREFIX + c.name, new NoulSpec(c.name, ps.catScopeCriterion(query, c.add),
@@ -2203,7 +2187,7 @@ public final class SemQuestTree {
                                NoulSpec dimSpec) throws IOException {
         final Prompts ps = promptsOrThrow();
         LinkedHashMap<String, NoulSpec> qs = new LinkedHashMap<String, NoulSpec>();
-        qs.put(name, new NoulSpec(ps.noulInstructions(Task.ADD, name), ps.rejudgeCriterion(add, name, content),
+        qs.put(name, new NoulSpec(null, ps.rejudgeCriterion(add, name, content),
                 add, ps.noulNoHan, ps.noulNoLatin));
         if (dimSpec != null) qs.put("__dim__", dimSpec);
         long t0 = System.currentTimeMillis();
