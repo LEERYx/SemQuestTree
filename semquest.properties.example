@@ -179,3 +179,19 @@ dimMatrix=false
 dimMatrixMaxPairs=0
 prompt.dim.pair=prompts/dim-pair-question.txt
 prompt.dim.fix=prompts/dim-fix-prompt.txt
+
+# ── 主语节点系统（DESIGN-subject-node）──
+# doc 进库双题判定：前置题（内容是否谈论可命名主语，P ≥ subject.gate 过线）→ 过线则对主语表
+# 每节点一道归属题（判据=画像正文），命中（P ≥ subject.gate）记入 doc.subjects。
+# quest/add/dim 各判定题面统一拼装「主语：〈名〉 判据 〈原文〉」——判据文本不带主语，主语指针系统自维护；
+# 主语创建唯一时机=判据节点生成时字面抽取未命中；归属判定只消费主语表不创建。
+# 默认关；模板缺省对应子机制静默禁用。
+subject.on=false
+subject.gate=0.5
+subject.profile.batch=32
+subject.simGate=0.85
+subject.maxDocs=64
+prompt.subject.pre=prompts/subject-pre.txt
+prompt.subject.criterion=prompts/subject-criterion.txt
+prompt.subject.profile=prompts/subject-profile.txt
+prompt.subject.sim=prompts/subject-sim.txt

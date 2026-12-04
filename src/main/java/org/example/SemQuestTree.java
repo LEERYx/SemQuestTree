@@ -98,6 +98,19 @@ public final class SemQuestTree {
         /** 类目意图题模板（{query}=检索原文、{criterion}=节点属性解释；prompt.quest.catscope 文件内容；null=禁用）。 */
         public final String catScopeCriterion;
 
+        /** 主语前置题模板（{content}=doc 原文；prompt.subject.pre 文件内容；null=主语判定禁用）。
+         *  该内容是否谈论某个可命名的主语对象（yes/no）。 */
+        public final String subjectPreCriterion;
+        /** 主语归属判定题模板（{profile}=主语画像、{content}=doc 原文；prompt.subject.criterion 文件内容；null=禁用）。
+         *  按画像判定该内容谈论的主体是否为此主语。 */
+        public final String subjectCriterion;
+        /** 主语画像增量抽取模板（{profile}=当前画像、{docs}=增量 doc；prompt.subject.profile 文件内容；null=禁用画像更新）。
+         *  生成任务（走生成器非判定 backend）：当前画像+增量 doc → 新画像。 */
+        public final String subjectProfileTemplate;
+        /** 主语同一对象判定题模板（{profileA}/{profileB}=两画像；prompt.subject.sim 文件内容；null=禁用融合扫描）。
+         *  两个画像是否描述同一对象（偏置宁可 no）。 */
+        public final String subjectSimTemplate;
+
         /** 父⊇子包含验收题模板（{parentAdd}=父判据、{criterion}=子判据；prompt.dim.reduce.contain 文件内容；
          * null=禁用降维验收）。 */
         public final String reduceContainTemplate;
@@ -126,7 +139,9 @@ public final class SemQuestTree {
                        String choiceSearchRoot, String choiceSearchNode,
                        String choiceOtherOption, String noulNoHan, String noulNoLatin,
                        String docFilterCriterion, String dimTemplate, String catScopeCriterion,
-                       String reduceContainTemplate, String dimPairTemplate) {
+                       String reduceContainTemplate, String dimPairTemplate,
+                       String subjectPreCriterion, String subjectCriterion,
+                       String subjectProfileTemplate, String subjectSimTemplate) {
             this.noulSearchCriterion = req(noulSearchCriterion, "prompt.noul.search.criterion");
             this.noulAddCriterion = req(noulAddCriterion, "prompt.noul.add.criterion");
             this.noulSearchQuery = req(noulSearchQuery, "prompt.noul.search.query");
@@ -145,6 +160,14 @@ public final class SemQuestTree {
                     ? null : reduceContainTemplate.trim();
             this.dimPairTemplate = dimPairTemplate == null || dimPairTemplate.trim().isEmpty()
                     ? null : dimPairTemplate.trim();
+            this.subjectPreCriterion = subjectPreCriterion == null || subjectPreCriterion.trim().isEmpty()
+                    ? null : subjectPreCriterion.trim();
+            this.subjectCriterion = subjectCriterion == null || subjectCriterion.trim().isEmpty()
+                    ? null : subjectCriterion.trim();
+            this.subjectProfileTemplate = subjectProfileTemplate == null || subjectProfileTemplate.trim().isEmpty()
+                    ? null : subjectProfileTemplate.trim();
+            this.subjectSimTemplate = subjectSimTemplate == null || subjectSimTemplate.trim().isEmpty()
+                    ? null : subjectSimTemplate.trim();
             this.dimTemplate = req(dimTemplate, "growth.dim.question");
         }
 
@@ -153,6 +176,34 @@ public final class SemQuestTree {
             return catScopeCriterion
                     .replace("{query}", query == null ? "" : query)
                     .replace("{criterion}", criterion == null ? "" : criterion);
+        }
+
+        /** 主语前置题（{content}=doc 原文）；模板未配置时调用方不应发起题。 */
+        public String subjectPre(String content) {
+            return subjectPreCriterion.replace("{content}", content == null ? "" : content);
+        }
+
+        /** 主语归属判定题（{subject}=正名、{aliases}=别名前5、{profile}=主语画像、{content}=doc 原文）；模板未配置时调用方不应发起题。 */
+        public String subjectCriterion(String subject, String aliases, String profile, String content) {
+            return subjectCriterion
+                    .replace("{subject}", subject == null ? "" : subject)
+                    .replace("{aliases}", aliases == null ? "" : aliases)
+                    .replace("{profile}", profile == null ? "" : profile)
+                    .replace("{content}", content == null ? "" : content);
+        }
+
+        /** 主语画像增量抽取（{profile}=当前画像、{docs}=增量 doc 正文清单）；生成任务，模板未配置时调用方不应发起。 */
+        public String subjectProfile(String profile, String docs) {
+            return subjectProfileTemplate
+                    .replace("{profile}", profile == null ? "" : profile)
+                    .replace("{docs}", docs == null ? "" : docs);
+        }
+
+        /** 主语同一对象判定题（{profileA}/{profileB}=两画像）；模板未配置时调用方不应发起题。 */
+        public String subjectSim(String profileA, String profileB) {
+            return subjectSimTemplate
+                    .replace("{profileA}", profileA == null ? "" : profileA)
+                    .replace("{profileB}", profileB == null ? "" : profileB);
         }
 
         /** 单字段严格校验：代码零内置文本，任一提示词缺失即拒绝构造。 */
@@ -229,10 +280,12 @@ public final class SemQuestTree {
                     .replace("{criterion}", criterion == null ? "" : criterion);
         }
 
-        /** 相关度 pair 题 instructions：{b}=对照侧「节点名：判据」标注文本（基准判据在 state.content，调用方先截断超长判据）。 */
-        public String dimPairInstructions(String b) {
+        /** 相关度 pair 题 instructions：{b}=对照侧「节点名：判据」标注、{same}=是否同主语 bool、{sim}=同主语时附加的「；主语名：清单」片段（否则空串）（基准判据在 state.content，调用方先截断超长判据）。 */
+        public String dimPairInstructions(String b, String same, String sim) {
             return dimPairTemplate.split("\n", 2)[0]
-                    .replace("{b}", b == null ? "" : b);
+                    .replace("{b}", b == null ? "" : b)
+                    .replace("{same}", same == null ? "" : same)
+                    .replace("{sim}", sim == null ? "" : sim);
         }
 
         /** 相关度 pair 题三档锚点原文（模板非首行部分），须恰 3 行（索引=分值锚点 0/1/2，响应期望分直接入阵）。 */
@@ -285,6 +338,14 @@ public final class SemQuestTree {
                         : docFilterCriterion.equals(p.docFilterCriterion))
                     && (catScopeCriterion == null ? p.catScopeCriterion == null
                         : catScopeCriterion.equals(p.catScopeCriterion))
+                    && (subjectPreCriterion == null ? p.subjectPreCriterion == null
+                        : subjectPreCriterion.equals(p.subjectPreCriterion))
+                    && (subjectCriterion == null ? p.subjectCriterion == null
+                        : subjectCriterion.equals(p.subjectCriterion))
+                    && (subjectProfileTemplate == null ? p.subjectProfileTemplate == null
+                        : subjectProfileTemplate.equals(p.subjectProfileTemplate))
+                    && (subjectSimTemplate == null ? p.subjectSimTemplate == null
+                        : subjectSimTemplate.equals(p.subjectSimTemplate))
                     && dimTemplate.equals(p.dimTemplate)
                     && (reduceContainTemplate == null ? p.reduceContainTemplate == null
                         : reduceContainTemplate.equals(p.reduceContainTemplate));
@@ -304,7 +365,11 @@ public final class SemQuestTree {
             h = h * 31 + noulNoLatin.hashCode();
             return h * 31 + (docFilterCriterion == null ? 0 : docFilterCriterion.hashCode()) * 31
                     + (catScopeCriterion == null ? 0 : catScopeCriterion.hashCode())
-                    + (reduceContainTemplate == null ? 0 : reduceContainTemplate.hashCode());
+                    + (reduceContainTemplate == null ? 0 : reduceContainTemplate.hashCode())
+                    + (subjectPreCriterion == null ? 0 : subjectPreCriterion.hashCode())
+                    + (subjectCriterion == null ? 0 : subjectCriterion.hashCode())
+                    + (subjectProfileTemplate == null ? 0 : subjectProfileTemplate.hashCode())
+                    + (subjectSimTemplate == null ? 0 : subjectSimTemplate.hashCode());
         }
     }
 
@@ -342,6 +407,8 @@ public final class SemQuestTree {
         public final boolean other;   // 是否兜底叶
         public final String ruleAdd;    // 子树规则覆盖（如中文子树四层全中文）；null 继承上层规则
         public final String ruleSearch;
+        /** 归属主语指针（可 null=无主语判据）：可解引用取主语画像/别名；判定题面组装时动态拼「主语：… 判据 …」（§2.2）。 */
+        public String subject;
         public final List<SemNode> children;
         public final List<Doc> docs = new ArrayList<Doc>();   // 仅叶使用
         private SemNode otherLeaf;                            // 仅内部节点懒创建
@@ -365,15 +432,19 @@ public final class SemQuestTree {
         }
     }
 
-    /** 正文单存：叶里只放 Doc 指针；leaves 记录落位叶名（一 Doc 可多叶）。 */
+    /** 正文单存：叶里只放 Doc 指针；leaves 记录落位叶名（一 Doc 可多叶）。
+     *  seq=全局自增时间索引（画像增量窗口按 seq 区间取增量）；subjects=归属主语名集（null=无主语 doc，前置题 no 或暂无归属）。 */
     public static final class Doc {
         public final String id;
         public final String content;
+        public final long seq;
+        public List<String> subjects;   // 可 null：无主语归属
         final LinkedHashSet<String> leaves = new LinkedHashSet<String>();
 
-        Doc(String id, String content) {
+        Doc(String id, String content, long seq) {
             this.id = id;
             this.content = content;
+            this.seq = seq;
         }
     }
 
@@ -471,6 +542,24 @@ public final class SemQuestTree {
     private volatile String ruleAdd;
     private volatile String ruleSearch;
     private final Map<String, Doc> docIndex = new LinkedHashMap<String, Doc>();
+
+    // ── 主语系统状态（DESIGN-subject-node）：主语表 + 主语相关度矩阵 + doc seq 游标 ──
+    /** 主语表：正名 → 主语节点（LinkedHashMap 保插入序）。 */
+    private final Map<String, SubjectNode> subjectIndex = new LinkedHashMap<String, SubjectNode>();
+    /** 主语相关度矩阵：主语名 → 主语名 → 画像相似度 P 值；画像更新后重算该主语一行（§6 融合信号）。 */
+    private final Map<String, Map<String, Double>> subjectMatrix = new LinkedHashMap<String, Map<String, Double>>();
+    /** doc 全局自增 seq（时间维度索引；持久化回放后由最大 seq 校准）。 */
+    private long docSeq = 0;
+    /** 主语系统开关：开且归属题模板就位才实际判定（applySubject 热载应用）。 */
+    private volatile boolean subjectOn = false;
+    /** 主语前置题与归属判定共用采纳线（subject.gate）。 */
+    private volatile double subjectGate = 0.5;
+    /** 画像抽取步长封顶（条）：慢启动期（存量≤10）步长 1，之后 2→4→8→16 倍增过渡到本封顶（§5）。 */
+    private volatile int subjectProfileBatch = 32;
+    /** 融合相似度阈值（偏高宁缺毋错，§6）。 */
+    private volatile double subjectSimGate = 0.85;
+    /** 纵向生长水位：主语节点 doc 存量超限拆判据节点（§7）。 */
+    private volatile int subjectMaxDocs = 64;
 
     private int requests = 0;
     private long totalIn = 0, totalOut = 0, totalLatency = 0;
@@ -593,6 +682,7 @@ public final class SemQuestTree {
         double dim = m.get("dim") instanceof Number ? ((Number) m.get("dim")).doubleValue() : 0.0d;
         String ruleAdd = optText(m, "ruleAdd");
         String ruleSearch = optText(m, "ruleSearch");
+        String subject = optText(m, "subject");   // 主语指针（可 null）
         List<SemNode> children = new ArrayList<SemNode>();
         if (m.get("children") instanceof List) {
             for (Object o : (List<Object>) m.get("children")) {
@@ -601,6 +691,7 @@ public final class SemQuestTree {
         }
         SemNode node = new SemNode(name, add, false, children, ruleAdd, ruleSearch);
         node.dim = dim;
+        node.subject = subject;
         return node;
     }
 
@@ -622,7 +713,7 @@ public final class SemQuestTree {
                 if (n != null) n.docs.remove(prev);
             }
         }
-        Doc doc = new Doc(docId, content);
+        Doc doc = new Doc(docId, content, nextDocSeq());
         AddReport rep = new AddReport(docId);
         if (choiceMode) {
             descendAddChoice(root, content, doc, rep, ruleAdd);
@@ -641,6 +732,7 @@ public final class SemQuestTree {
             SemNode n = find(root, ln);
             if (n != null) n.docs.remove(d);
         }
+        for (SubjectNode s : subjectIndex.values()) s.docIds.remove(docId);   // 主语表指针同步清理（画像窗口/纵向水位不消费死 id）
         bustQuestCache();   // 落位变了，查询缓存全部作废
         return new ArrayList<String>(d.leaves);
     }
@@ -656,8 +748,9 @@ public final class SemQuestTree {
         final String effRule = node.ruleAdd != null ? node.ruleAdd : rule;   // 子树规则覆盖
         LinkedHashMap<String, NoulSpec> qs = new LinkedHashMap<String, NoulSpec>();
         for (SemNode c : node.children) {
-            // add 判据 = addCriterion 模板包裹属性解释；no 判据由 no 模板对裸属性解释现场推导（不存储）
-            qs.put(c.name, new NoulSpec(null, ps.addCriterion(c.add, c.name),
+            // add 判据 = addCriterion 模板包裹属性解释（题面判据动态拼主语 withSubject，§2.2）；
+            // no 判据由 no 模板对裸属性解释现场推导（不存储）
+            qs.put(c.name, new NoulSpec(null, ps.addCriterion(withSubject(c.subject, c.add), c.name),
                     c.add, ps.noulNoHan, ps.noulNoLatin));
         }
         // 兜底叶不进请求
@@ -725,7 +818,7 @@ public final class SemQuestTree {
         for (SemNode c : node.children) {
             // 判据按任务侧别包裹（与 noul 共用 criterion 模板）：检索侧包 search 判据模板给「该查询」落点，落位侧恒等属性解释
             String add = c.add != null && !c.add.trim().isEmpty() ? c.add : c.name;
-            criteria.put(c.name, ps.criterion(task, add, c.name));
+            criteria.put(c.name, ps.criterion(task, withSubject(c.subject, add), c.name));
         }
         SemNode other = otherLeaf(node);
         criteria.put(other.name, ps.choiceOtherOption);
@@ -1124,14 +1217,17 @@ public final class SemQuestTree {
         List<String> crit = ps.dimPairLabels();
         // 共用部分只发一份：基准判据进 state.content、三档全文进 state.rule，题内只带对照侧判据
         // （短标签剔除描述后判档略宽，矩阵阈值按新基线复核）
-        String pivot = newNode + "：" + trunc(nn.add, 200);
+        String pivot = newNode + "：" + trunc(withSubject(nn.subject, nn.add), 200);
         String rubric = ps.dimPairRubric();
         LinkedHashMap<String, NoulSpec> qs = new LinkedHashMap<String, NoulSpec>();
         for (String[] c : candidates) {
             if (c[0].equals(newNode)) continue;
             if (c[1] == null || c[1].trim().isEmpty()) continue;   // 无判据节点无从对谈
+            SemNode cn = find(root, c[0]);   // 候选侧主语指针按名取（branchView 不带 subject）
+            String[] sig = subjectPairSignal(nn.subject, cn == null ? null : cn.subject);   // {是否同主语, 同主语时的主语名清单片段}
             qs.put(pairKey(newNode, c[0]),
-                    NoulSpec.score(ps.dimPairInstructions(c[0] + "：" + trunc(c[1], 200)), crit));
+                    NoulSpec.score(ps.dimPairInstructions(c[0] + "：" + trunc(withSubject(cn == null ? null : cn.subject, c[1]), 200),
+                            sig[0], sig[1]), crit));
         }
         if (qs.isEmpty()) return 0;
         NoulReply r = ask("dim-pair", newNode, pivot, rubric, qs, new ArrayList<Step>());
@@ -1145,6 +1241,29 @@ public final class SemQuestTree {
             wrote++;
         }
         return wrote;
+    }
+
+    /** dim-pair 主语信号（每对判据一份）：同主语（含不同称谓同一对象）=是+主语名清单；否/未知不带名单，避免污染注意力。 */
+    private String[] subjectPairSignal(String sa, String sb) {
+        if (sa == null || sb == null) return new String[]{"未知", ""};
+        if (sa.equals(sb)) return new String[]{"是", subjectNames(sa)};
+        Double p = subjectSimOf(sa, sb);
+        if (p != null && p >= subjectSimGate) return new String[]{"是（不同称谓、同一对象）", "；主语名：" + sa + "、" + sb};
+        return new String[]{"否", ""};
+    }
+
+    /** 指针主语的题面名单：「；主语名：」前缀 + 别名前5（含正名）；主语缺失退回正名。 */
+    private String subjectNames(String name) {
+        SubjectNode s = subjectIndex.get(name);
+        return s == null ? "；主语名：" + name : "；主语名：" + subjectAliasTop5(s);
+    }
+
+    /** 主语相关度矩阵取值（对称双向；无记录返回 null）。 */
+    private Double subjectSimOf(String a, String b) {
+        Map<String, Double> row = subjectMatrix.get(a);
+        Double p = row == null ? null : row.get(b);
+        if (p == null) { row = subjectMatrix.get(b); p = row == null ? null : row.get(a); }
+        return p;
     }
 
     /** 节点相关度行清除（被吸收/删除后不再独立参与本层矩阵）；有变更返回 true（编排层据此落盘）。 */
@@ -1304,12 +1423,13 @@ public final class SemQuestTree {
         // 任一子节点 P(包含) ≥ questCatGate → 直接收编该子节点子树全量返回（关系低也拦不住），
         // 省掉下探一层的往返时延与后续判定/docFilter；P(包含) 低但关系过门 → 正常下探，行为与现状一致。
         boolean catProbe = catScopeOn && ps.catScopeCriterion != null;
-        for (SemNode c : node.children) {   // 兜底叶不参与检索
-            // search 判据 = searchCriterion 模板包裹属性解释（卑微姿态：沾边即 算）；no 判据对裸属性解释现场推导
-            qs.put(c.name, new NoulSpec(null, ps.criterion(Task.SEARCH, c.add, c.name),
+        for (SemNode c : node.children) {   // 兕底叶不参与检索
+            // search 判据 = searchCriterion 模板包裹属性解释（卑微姿态：沾边即 算）；no 判据对裸属性解释现场推导；
+            // 题面判据动态拼主语（withSubject，§2.2），no 种子保持裸属性解释
+            qs.put(c.name, new NoulSpec(null, ps.criterion(Task.SEARCH, withSubject(c.subject, c.add), c.name),
                     c.add, ps.noulNoHan, ps.noulNoLatin));
             if (catProbe) {
-                qs.put(CAT_PREFIX + c.name, new NoulSpec(c.name, ps.catScopeCriterion(query, c.add),
+                qs.put(CAT_PREFIX + c.name, new NoulSpec(c.name, ps.catScopeCriterion(query, withSubject(c.subject, c.add)),
                         c.add, ps.noulNoHan, ps.noulNoLatin));
             }
         }
@@ -1571,12 +1691,18 @@ public final class SemQuestTree {
 
     // ── 持久化与可视化 API ──────────────────────────────────────────
 
-    /** 把已持久化的落位结果挂回树（不调模型；叶名含兜底叶）。 */
-    public void attachPersisted(String docId, String content, List<String> leafNames) {
-        Doc doc = new Doc(docId, content);
+    /** 把已持久化的落位结果挂回树（不调模型；叶名含兜底叶；seq/subjects 随表文件回放）。 */
+    public void attachPersisted(String docId, String content, long seq, List<String> subjects,
+                                List<String> leafNames) {
+        Doc doc = new Doc(docId, content, seq);
+        if (subjects != null && !subjects.isEmpty()) doc.subjects = new ArrayList<String>(subjects);
+        if (seq >= docSeq) docSeq = seq + 1;   // 回放校准游标：新 doc 从最大 seq+1 起自增
         for (String ln : leafNames) {
             SemNode n = resolveLeaf(ln);
             if (n != null) {
+                if (subjects != null && !subjects.isEmpty()
+                        && (n.subject == null || n.subject.trim().isEmpty()))
+                    n.subject = subjects.get(0).trim();   // 归属指针随 doc 回放重建（grown 判据指针先回放，null 才写=判据登记优先）
                 n.docs.add(doc);
                 doc.leaves.add(n.name);
             }
@@ -1589,17 +1715,696 @@ public final class SemQuestTree {
         ensureOthers(root);
     }
 
-    /** 落位正文快照（持久化用）：[{id, content, leaves}]。 */
+    /** 落位正文快照（持久化用）：[{id, content, seq, subjects?, leaves}]。 */
     public List<Object> docsSnapshot() {
         List<Object> out = new ArrayList<Object>();
         for (Doc d : docIndex.values()) {
             LinkedHashMap<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("id", d.id);
             m.put("content", d.content);
+            m.put("seq", Long.valueOf(d.seq));
+            if (d.subjects != null) m.put("subjects", new ArrayList<String>(d.subjects));
             m.put("leaves", new ArrayList<String>(d.leaves));
             out.add(m);
         }
         return out;
+    }
+
+    // ── 主语系统（DESIGN-subject-node.zh-CN.md）──────────────────────────
+
+    /** doc seq 自增（时间维度索引；画像增量按 seq 区间取）。add 在表锁内调用，synchronized 兜底 Demo 直调。 */
+    synchronized long nextDocSeq() {
+        return ++docSeq;
+    }
+
+    /** 主语判据拼装（§2.2）：subject 非 null 时判据为「主语：S 判据 A」字段式——判据文本本身不带主语
+     *  （add 存纯语义描述句），主语由节点 subject 指针承载、判定组装时动态拼入；subject=null 原样返回
+     *  （过渡兼容：旧判据含「关于〈主体〉…」句式文本）。所有用到判据组装判定题面的位置统一走此函数。 */
+    public static String withSubject(String subject, String add) {
+        if (subject == null || subject.trim().isEmpty() || add == null) return add;
+        return "主语：" + subject.trim() + " 判据 " + add;
+    }
+
+    /** 按正名取主语（null=不在表中）。 */
+    public SubjectNode subjectOf(String name) {
+        return name == null ? null : subjectIndex.get(name);
+    }
+
+    /** 别名命中主语（正名/别名 text 精确匹配；别名预筛零 token 用）。 */
+    public SubjectNode subjectByAlias(String text) {
+        if (text == null) return null;
+        SubjectNode direct = subjectIndex.get(text);
+        if (direct != null) return direct;
+        for (SubjectNode s : subjectIndex.values()) {
+            for (SubjectNode.Alias a : s.aliases) {
+                if (a.text.equals(text)) return s;
+            }
+        }
+        return null;
+    }
+
+    /** 主语表快照（持久化/回退快照用）：[{name, profile, lastProfileSeq, aliases, docs}]。 */
+    public List<Object> subjectsSnapshot() {
+        List<Object> out = new ArrayList<Object>();
+        for (SubjectNode s : subjectIndex.values()) {
+            LinkedHashMap<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("name", s.name);
+            if (s.profile != null) m.put("profile", s.profile);
+            m.put("lastProfileSeq", Long.valueOf(s.lastProfileSeq));
+            List<Object> al = new ArrayList<Object>();
+            for (SubjectNode.Alias a : s.aliases) {
+                LinkedHashMap<String, Object> am = new LinkedHashMap<String, Object>();
+                am.put("text", a.text);
+                am.put("count", Integer.valueOf(a.count));
+                al.add(am);
+            }
+            m.put("aliases", al);
+            m.put("docs", new ArrayList<String>(s.docIds));
+            out.add(m);
+        }
+        return out;
+    }
+
+    /** 主语表灌回（载表/回退恢复；替换式）。 */
+    public void loadSubjects(List<Map<String, Object>> arr) {
+        subjectIndex.clear();
+        if (arr == null) return;
+        for (Map<String, Object> m : arr) {
+            String name = String.valueOf(m.get("name"));
+            SubjectNode s = new SubjectNode(name,
+                    m.get("profile") instanceof String ? (String) m.get("profile") : null);
+            if (m.get("lastProfileSeq") instanceof Number)
+                s.lastProfileSeq = ((Number) m.get("lastProfileSeq")).longValue();
+            if (m.get("aliases") instanceof List) {
+                for (Object o : (List<?>) m.get("aliases")) {
+                    if (!(o instanceof Map)) continue;
+                    Map<?, ?> am = (Map<?, ?>) o;
+                    int c = am.get("count") instanceof Number ? ((Number) am.get("count")).intValue() : 1;
+                    s.aliases.add(new SubjectNode.Alias(String.valueOf(am.get("text")), c));
+                }
+            }
+            if (m.get("docs") instanceof List) {
+                for (Object o : (List<?>) m.get("docs")) s.docIds.add(String.valueOf(o));
+            }
+            subjectIndex.put(name, s);
+        }
+    }
+
+    /** 主语相关度矩阵序列化（持久化/回退快照用）：{name:{name:P}}。 */
+    public String subjectMatrixJson() {
+        return Json.write(subjectMatrix);
+    }
+
+    /** 主语相关度矩阵灌回（载表/回退恢复；坏损抛回调用方）。 */
+    @SuppressWarnings("unchecked")
+    public void loadSubjectMatrixJson(String json) {
+        Map<String, Object> m = Json.parseObject(json);
+        subjectMatrix.clear();
+        for (Map.Entry<String, Object> e : m.entrySet()) {
+            if (e.getValue() instanceof Map) subjectMatrix.put(e.getKey(), (Map<String, Double>) e.getValue());
+        }
+    }
+
+    /** 主语画像读取（编排层组装画像增量/融合画像输入；name 不存在返回 null）。 */
+    public String subjectProfileOf(String name) {
+        SubjectNode s = subjectIndex.get(name);
+        return s == null ? null : s.profile;
+    }
+
+    /** 归属命中落位叶补 subject 指针（viz 紫标随落位体现）：节点已有指针不覆盖（判据生成登记优先）；多主语命中取首名。 */
+    public void attachSubjectLeaf(String leafName, List<String> subjects) {
+        if (subjects == null || subjects.isEmpty()) return;
+        SemNode n = resolveLeaf(leafName);
+        if (n != null && (n.subject == null || n.subject.trim().isEmpty())) n.subject = subjects.get(0).trim();
+    }
+
+    /** 归属命中挂载（§5/§7 数据源）：把 doc id 记入命中主语的 docIds（去重）。画像增量窗口
+     *  （pendingSubjectDocs）与纵向生长水位（subjectDocCount）都从 docIds 读——归属延迟提交点
+     *  （§8.4）调用；doc 未知/主语不存在静默跳过（判据生成可能刚改过主语表）。 */
+    public void attachSubjectDocs(String docId, List<String> hits) {
+        if (docIndex.get(docId) == null || hits == null || hits.isEmpty()) return;
+        for (String name : hits) {
+            SubjectNode s = subjectIndex.get(name);
+            if (s != null && !s.docIds.contains(docId)) s.docIds.add(docId);
+        }
+    }
+
+    /**
+     * 画像抽取步长（§5 慢启动门控）：docIds 存量 ≤10 步长 1（来一条抽一条快速建画像），
+     * 之后 2→4→8→16 倍增过渡，封顶 subject.profile.batch（默认 32）——更新频率随画像成熟度
+     * 对数衰减：前期新信息密集需要快速吸收，后期内容趋同质，频繁重写反有漂移风险。
+     */
+    public int subjectProfileStep(int stock) {
+        if (stock <= 10) return 1;
+        if (stock <= 12) return 2;
+        if (stock <= 16) return 4;
+        if (stock <= 24) return 8;
+        if (stock <= 40) return 16;
+        return Math.max(1, subjectProfileBatch);
+    }
+
+    /** 画像窗口到期判定（§5）：待消费新增 doc 数 ≥ 当前存量对应步长（慢启动期步长 1 = 每条都抽）。 */
+    public boolean subjectProfileDue(String name) {
+        SubjectNode s = subjectIndex.get(name);
+        if (s == null) return false;
+        int pending = 0;
+        for (String id : s.docIds) {
+            Doc d = docIndex.get(id);
+            if (d != null && d.seq > s.lastProfileSeq) pending++;
+        }
+        return pending >= subjectProfileStep(s.docIds.size());
+    }
+
+    /**
+     * 画像增量窗口待喂内容（§5）：主语 docIds 中 seq &gt; lastProfileSeq 的正文（挂入顺序即 seq 升序）——
+     * 编排层判 subjectProfileDue 才触发生成，只喂增量不重喂全量。
+     */
+    public List<String> pendingSubjectDocs(String name) {
+        SubjectNode s = subjectIndex.get(name);
+        List<String> out = new ArrayList<String>();
+        if (s == null) return out;
+        for (String id : s.docIds) {
+            Doc d = docIndex.get(id);
+            if (d != null && d.seq > s.lastProfileSeq) out.add(d.content);
+        }
+        return out;
+    }
+
+    /** 画像增量写回（§5）：profile 替换 + lastProfileSeq 推进到该主语 docIds 当前最大 seq——
+     *  生成成功才调用（失败保持旧画像与旧游标留待下次窗口，§8.2 #4 原子性）。 */
+    public void applySubjectProfile(String name, String profile) {
+        SubjectNode s = subjectIndex.get(name);
+        if (s == null) return;
+        s.profile = profile;
+        long max = s.lastProfileSeq;
+        for (String id : s.docIds) {
+            Doc d = docIndex.get(id);
+            if (d != null && d.seq > max) max = d.seq;
+        }
+        s.lastProfileSeq = max;
+    }
+
+    /**
+     * 相似度扫描（§6）：画像更新后，本主语对其余全部主语各出一道 subject.sim 题（一次打包），
+     * 更新主语相关度矩阵该行（对称双向），返回撞线主语名（P ≥ subjectSimGate）。
+     * 模板未配置或主语不足两个返回空名单（融合随禁用）。
+     */
+    public List<String> subjectSimScan(String name) throws IOException {
+        List<String> out = new ArrayList<String>();
+        if (subjectIndex.size() < 2 || prompts == null || prompts.subjectSimTemplate == null) return out;
+        SubjectNode a = subjectIndex.get(name);
+        if (a == null) return out;
+        if (a.profile == null || a.profile.trim().isEmpty()) return out;   // 空画像（慢启动中）不扫相似度
+        final Prompts ps = promptsOrThrow();
+        LinkedHashMap<String, NoulSpec> qs = new LinkedHashMap<String, NoulSpec>();
+        for (SubjectNode b : subjectIndex.values()) {
+            if (b.name.equals(name)) continue;
+            if (b.profile == null || b.profile.trim().isEmpty()) continue;   // 对端空画像不比（无画像无相似度可言）
+            qs.put(b.name, new NoulSpec(null, ps.subjectSim(a.profile, b.profile),
+                    a.profile, ps.noulNoHan, ps.noulNoLatin));
+        }
+        NoulReply r = ask("subject-sim", "SUBJECTS", name, null, qs, new ArrayList<Step>());
+        Map<String, Double> row = subjectMatrix.get(name);
+        if (row == null) {
+            row = new LinkedHashMap<String, Double>();
+            subjectMatrix.put(name, row);
+        }
+        for (String other : qs.keySet()) {
+            Double p = r.probs.get(other);
+            if (p == null) continue;
+            row.put(other, p);
+            Map<String, Double> rev = subjectMatrix.get(other);
+            if (rev == null) {
+                rev = new LinkedHashMap<String, Double>();
+                subjectMatrix.put(other, rev);
+            }
+            rev.put(name, p);
+            if (p.doubleValue() >= subjectSimGate) out.add(other);
+        }
+        return out;
+    }
+
+    /** 连通分量展开（§6 融合触发）：从种子闭包出矩阵中 ≥ subjectSimGate 的完整连通分量（对称 BFS 不动点）——
+     *  间接撞线成员（A-B、B-C 撞而 A-C 未撞）一并入组。 */
+    public List<String> subjectExpandComponent(List<String> seed) {
+        LinkedHashSet<String> comp = new LinkedHashSet<String>(seed);
+        boolean grown = true;
+        while (grown) {
+            grown = false;
+            for (String n : new ArrayList<String>(comp)) {
+                Map<String, Double> row = subjectMatrix.get(n);
+                if (row == null) continue;
+                for (Map.Entry<String, Double> e : row.entrySet()) {
+                    if (e.getValue() != null && e.getValue().doubleValue() >= subjectSimGate && comp.add(e.getKey())) grown = true;
+                }
+            }
+        }
+        return new ArrayList<String>(comp);
+    }
+
+    /**
+     * 主语融合（§6 六步）：①正名=组内别名合集 count 最大者（平局字典序；可能是某成员别名而非正名，
+     * 承载节点随之改名）；②别名合并计数降序重建；③画像=融合画像（编排层生成后传入，生成失败不进本方法）；
+     * ④docs 合集 + doc.subjects 改指向正名；⑤判据节点 subject 批量迁移（文本不动）；⑥矩阵行/列并入
+     * 正名（取较大值）后删被并行列。返回报告 {keep, merged, movedDocs, movedNodes}。
+     */
+    public Map<String, Object> mergeSubjects(List<String> group, String profile) {
+        Map<String, Object> rep = new LinkedHashMap<String, Object>();
+        List<SubjectNode> ns = new ArrayList<SubjectNode>();
+        for (String g : group) {
+            SubjectNode s = subjectIndex.get(g);
+            if (s != null) ns.add(s);
+        }
+        if (ns.isEmpty()) {
+            rep.put("keep", "");
+            rep.put("merged", new ArrayList<String>());
+            rep.put("movedDocs", 0);
+            rep.put("movedNodes", 0);
+            return rep;
+        }
+        // ① 正名：别名合集 count 最大（计数累加）
+        LinkedHashMap<String, Integer> counts = new LinkedHashMap<String, Integer>();
+        for (SubjectNode s : ns) {
+            for (SubjectNode.Alias al : s.aliases) {
+                Integer c = counts.get(al.text);
+                counts.put(al.text, (c == null ? 0 : c.intValue()) + al.count);
+            }
+        }
+        String keep = ns.get(0).name;
+        int best = -1;
+        for (Map.Entry<String, Integer> e : counts.entrySet()) {
+            if (e.getValue() > best || (e.getValue() == best && e.getKey().compareTo(keep) < 0)) {
+                best = e.getValue().intValue();
+                keep = e.getKey();
+            }
+        }
+        SubjectNode keepNode = null;
+        for (SubjectNode s : ns) if (s.name.equals(keep)) { keepNode = s; break; }
+        if (keepNode == null) keepNode = ns.get(0);   // 正名是某成员的别名而非正名：首成员改名承载
+        List<String> mergedNames = new ArrayList<String>();
+        String keepOldName = keepNode.name;
+        for (SubjectNode s : ns) if (s != keepNode) mergedNames.add(s.name);
+        if (!keepOldName.equals(keep)) mergedNames.add(keepOldName);
+        // ② 别名合集重建（count 降序、平局字典序） + ③ 融合画像写回
+        keepNode.aliases.clear();
+        List<Map.Entry<String, Integer>> sorted = new ArrayList<Map.Entry<String, Integer>>(counts.entrySet());
+        Collections.sort(sorted, new Comparator<Map.Entry<String, Integer>>() {
+            public int compare(Map.Entry<String, Integer> a, Map.Entry<String, Integer> b) {
+                int c = b.getValue().intValue() - a.getValue().intValue();
+                return c != 0 ? c : a.getKey().compareTo(b.getKey());
+            }
+        });
+        for (Map.Entry<String, Integer> e : sorted) keepNode.aliases.add(new SubjectNode.Alias(e.getKey(), e.getValue().intValue()));
+        keepNode.profile = profile;
+        // ④ docs 合集 + doc.subjects 改指向正名
+        int movedDocs = 0;
+        for (SubjectNode s : ns) {
+            if (s == keepNode) continue;
+            for (String id : s.docIds) {
+                if (!keepNode.docIds.contains(id)) keepNode.docIds.add(id);
+                Doc d = docIndex.get(id);
+                if (d != null && d.subjects != null && d.subjects.remove(s.name)
+                        && !d.subjects.contains(keep)) {
+                    d.subjects.add(keep);
+                    movedDocs++;
+                }
+            }
+            if (s.lastProfileSeq > keepNode.lastProfileSeq) keepNode.lastProfileSeq = s.lastProfileSeq;
+        }
+        if (!keepOldName.equals(keep)) {   // 承载者改名：其旧名在 doc.subjects 的指针一并迁移
+            for (Doc d : docIndex.values()) {
+                if (d.subjects != null && d.subjects.remove(keepOldName) && !d.subjects.contains(keep)) d.subjects.add(keep);
+            }
+        }
+        // ⑤ 判据节点 subject 迁移（文本不动）
+        int movedNodes = renameSubjectRefs(mergedNames, keep);
+        // ⑥ 矩阵行/列并入正名（取较大值）后删被并行列
+        for (String old : mergedNames) {
+            subjectMatrix.remove(old);   // 被并行整行删
+            Map<String, Double> keepRow = subjectMatrix.get(keep);
+            if (keepRow != null) keepRow.remove(old);   // 正名行的被并列删
+            for (Map.Entry<String, Map<String, Double>> re : subjectMatrix.entrySet()) {
+                if (re.getKey().equals(keep)) continue;
+                Map<String, Double> row = re.getValue();
+                Double v = row.remove(old);
+                if (v != null) {
+                    Double cur = row.get(keep);
+                    if (cur == null || v.doubleValue() > cur.doubleValue()) row.put(keep, v);
+                }
+            }
+        }
+        // 正名注册（承载者可能改名）
+        subjectIndex.remove(keepOldName);
+        keepNode.name = keep;
+        subjectIndex.put(keep, keepNode);
+        rep.put("keep", keep);
+        rep.put("merged", mergedNames);
+        rep.put("movedDocs", movedDocs);
+        rep.put("movedNodes", movedNodes);
+        return rep;
+    }
+
+    /** 全树判据节点 subject 指针迁移（融合⑤）：指向被并名的全部换成正名，判据文本不动。 */
+    private int renameSubjectRefs(List<String> olds, String keep) {
+        LinkedHashSet<String> old = new LinkedHashSet<String>(olds);
+        int[] n = new int[1];
+        renameRefs(root, old, keep, n);
+        return n[0];
+    }
+
+    private void renameRefs(SemNode n, Set<String> olds, String keep, int[] count) {
+        if (n == null) return;
+        if (n.subject != null && olds.contains(n.subject)) {
+            n.subject = keep;
+            count[0]++;
+        }
+        for (SemNode c : n.children) renameRefs(c, olds, keep, count);
+    }
+
+    /** 字面主语登记结果（判据生成侧，§3.3）：name=主语正名；literal=本条登记的字面称谓；
+     *  created=本次新建（验收回滚时须整删，§8.2 #1）；否则为归入（回滚时按 #2 逆向）。 */
+    public static final class SubjectAttach {
+        public final String name;
+        public final String literal;
+        public final boolean created;
+
+        SubjectAttach(String name, String literal, boolean created) {
+            this.name = name;
+            this.literal = literal;
+            this.created = created;
+        }
+    }
+
+    /** 空画像主语的归属题面回退描述（§5 慢启动期）：正名+别名表字面信息——名字本身就是最可靠的字面信号。 */
+    private String subjectLiteralOf(SubjectNode s) {
+        StringBuilder sb = new StringBuilder("画像尚未生成；名称：").append(s.name);
+        List<String> als = new ArrayList<String>();
+        for (SubjectNode.Alias a : s.aliases) {
+            if (!a.text.equals(s.name) && !als.contains(a.text)) als.add(a.text);
+        }
+        if (!als.isEmpty()) sb.append("（别名：").append(String.join("、", als)).append("）");
+        return sb.toString();
+    }
+
+    /** 主语挂载 doc 存量（§7 纵向生长水位判断用）。 */
+    public int subjectDocCount(String name) {
+        SubjectNode s = subjectIndex.get(name);
+        return s == null ? 0 : s.docIds.size();
+    }
+
+    /** 判据树中 subject 指针指向该主语的节点名清单（遍历序；§7 纵向生长承载节点选取用）。 */
+    public List<String> subjectNodeNames(String subjectName) {
+        List<String> out = new ArrayList<String>();
+        collectSubjectNodes(root, subjectName, out);
+        return out;
+    }
+
+    private void collectSubjectNodes(SemNode n, String subjectName, List<String> out) {
+        if (n == null) return;
+        if (subjectName.equals(n.subject) && n.add != null && !n.add.trim().isEmpty()) out.add(n.name);
+        for (SemNode c : n.children) collectSubjectNodes(c, subjectName, out);
+    }
+
+    /**
+     * 随归属登记（§3.3 变体）：字面称谓查主语表未命中、但 doc 已归属主语时，判据节点直接挂到已归属
+     * 主语（不新建主语、不动别名表；字面往往是对同一对象的更细粒度表述，如「问义树相关度矩阵」之于
+     * 「问义树」）——归属判定先行命中即以归属为准，主语表不被生成侧字面分裂。返回 literal=null 的
+     * SubjectAttach（detachSubject 对此形态 no-op，回滚零残留）；无归属命中或字面命中主语表时回原逻辑。
+     */
+    public SubjectAttach attachSubject(String nodeName, String literal, List<String> assignHits) {
+        boolean newLiteral = literal != null && !literal.trim().isEmpty()
+                && subjectByAlias(literal.trim()) == null;
+        if (newLiteral && assignHits != null && !assignHits.isEmpty()) {
+            if (find(root, nodeName) == null) return null;
+            return new SubjectAttach(assignHits.get(0), null, false);
+        }
+        return attachSubject(nodeName, literal);
+    }
+
+    /**
+     * 判据生成的字面主语登记（§3.3，主语创建唯一时机）：字面称谓（生成模型从样本抽取的文中实际称谓）
+     * 查主语表——命中（正名/别名）归入（未登记文本补别名 {text,1}）；未命中建新主语节点（profile 起步
+     * 为空，慢启动门控抽取画像 §5；别名种子 {literal,1}）。登记成功即写判据节点 subject 指针（重判
+     * 题面即时带主语拼装）。返回 null=字面为空或节点不存在（零副作用）。横向链在验收通过后调用
+     * （天然延迟提交，§8.4）；延伸链在入树后调用，验收回滚时以返回值调 detachSubject 逆向（§8.2 #1/#2）。
+     */
+    public SubjectAttach attachSubject(String nodeName, String literal) {
+        if (literal == null) return null;
+        String t = literal.trim();
+        if (t.isEmpty()) return null;
+        SemNode node = find(root, nodeName);
+        if (node == null) return null;
+        SubjectNode s = subjectByAlias(t);
+        boolean created = false;
+        if (s == null) {
+            s = new SubjectNode(t, "");   // 空画像起步：首条 doc 不界定画像，慢启动门控抽取（§5）
+            s.aliases.add(new SubjectNode.Alias(t, 1));
+            subjectIndex.put(t, s);
+            created = true;
+        } else {
+            boolean found = false;
+            for (SubjectNode.Alias al : s.aliases) {
+                if (al.text.equals(t)) { al.count++; found = true; break; }
+            }
+            if (!found) s.aliases.add(new SubjectNode.Alias(t, 1));
+        }
+        node.subject = s.name;
+        return new SubjectAttach(s.name, t, created);
+    }
+
+    /** 纯写判据节点 subject 指针（grown 回放重建用；不登记主语——主语表由 subjects 键独立回放，
+     *  重复登记会别名计数翻倍）。null/空白 = 清除指针。 */
+    public void setNodeSubject(String nodeName, String subject) {
+        SemNode node = find(root, nodeName);
+        if (node != null) node.subject = (subject == null || subject.trim().isEmpty()) ? null : subject.trim();
+    }
+
+    /** 节点 subject 指针读取（延伸链主语注入开关用；null = 该节点无主语）。 */
+    public String nodeSubjectOf(String nodeName) {
+        SemNode n = find(root, nodeName);
+        return n == null ? null : n.subject;
+    }
+
+    /** 字面主语登记逆向（§8.2 #1/#2）：延伸链验收回滚（undoGrow 拆判据节点）时撤销本次登记——
+     *  新建主语整节点删除；归入主语的字面条目 count--（减至 0 整条移除）。 */
+    public void detachSubject(SubjectAttach a) {
+        if (a == null) return;
+        SubjectNode s = subjectIndex.get(a.name);
+        if (s == null) return;
+        if (a.created) {
+            subjectIndex.remove(a.name);
+            return;
+        }
+        for (Iterator<SubjectNode.Alias> it = s.aliases.iterator(); it.hasNext(); ) {
+            SubjectNode.Alias al = it.next();
+            if (al.text.equals(a.literal)) {
+                if (--al.count <= 0) it.remove();
+                break;
+            }
+        }
+    }
+
+    /**
+     * 主语表 viz 视图（GET /subjects）：正名/画像/别名（含正名标记）/doc 存量/窗口 pending/承载判据节点/
+     * 相似度矩阵行。别名按存储序（登记序）展示，前端渲染时正名加标。 */
+    public List<Map<String, Object>> subjectsView() {
+        List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
+        for (SubjectNode s : subjectIndex.values()) {
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("name", s.name);
+            m.put("profile", s.profile);
+            List<Map<String, Object>> als = new ArrayList<Map<String, Object>>();
+            for (SubjectNode.Alias a : s.aliases) {
+                Map<String, Object> am = new LinkedHashMap<String, Object>();
+                am.put("text", a.text);
+                am.put("count", a.count);
+                als.add(am);
+            }
+            m.put("aliases", als);
+            m.put("docCount", s.docIds.size());
+            m.put("pendingDocs", pendingSubjectDocs(s.name).size());
+            m.put("step", subjectProfileStep(s.docIds.size()));
+            m.put("lastProfileSeq", s.lastProfileSeq);
+            m.put("nodes", subjectNodeNames(s.name));
+            Map<String, Double> row = subjectMatrix.get(s.name);
+            m.put("sim", row == null ? new LinkedHashMap<String, Double>() : row);
+            out.add(m);
+        }
+        return out;
+    }
+
+    /** 人工画像编辑（viz）：直接写回 profile；lastProfileSeq 不动（编辑值视作当前画像，下次增量窗口在其上融合）。返回是否生效。 */
+    public boolean editSubjectProfile(String name, String profile) {
+        SubjectNode s = subjectIndex.get(name);
+        if (s == null) return false;
+        s.profile = profile == null ? "" : profile.trim();
+        return true;
+    }
+
+    /** 人工别名登记（viz）：存在 count++，不存在新登记 {text,1}；与判据生成登记同一规则。 */
+    public boolean aliasAdd(String name, String text) {
+        SubjectNode s = subjectIndex.get(name);
+        if (s == null) return false;
+        String t = text == null ? "" : text.trim();
+        if (t.isEmpty()) return false;
+        for (SubjectNode.Alias al : s.aliases) {
+            if (al.text.equals(t)) { al.count++; return true; }
+        }
+        s.aliases.add(new SubjectNode.Alias(t, 1));
+        return true;
+    }
+
+    /** 人工别名移除（viz）：整条移除；正名不可移除（正名是身份标识，改名走融合）。 */
+    public boolean aliasRemove(String name, String text) {
+        SubjectNode s = subjectIndex.get(name);
+        if (s == null) return false;
+        String t = text == null ? "" : text.trim();
+        if (t.isEmpty() || t.equals(s.name)) return false;
+        for (Iterator<SubjectNode.Alias> it = s.aliases.iterator(); it.hasNext(); ) {
+            if (it.next().text.equals(t)) { it.remove(); return true; }
+        }
+        return false;
+    }
+
+    /** 清空表（viz）：仅保留空 ROOT——子树/落位/主语/双矩阵全清；回退快照保留（误清可撤销），grown/edits 由调用方清。 */
+    public void clearAll() {
+        root.children.clear();
+        root.otherLeaf = null;
+        root.docs.clear();
+        docIndex.clear();
+        subjectIndex.clear();
+        subjectMatrix.clear();
+        dimMatrix.clear();
+        bustQuestCache();
+    }
+
+    /** 删除主语（viz）：主语条目+画像+别名整删；挂载判据节点指针与 doc 归属记录同步移除（节点保留为无主语）；相似度矩阵行列随删。 */
+    public boolean subjectDelete(String name) {
+        SubjectNode s = subjectIndex.remove(name);
+        if (s == null) return false;
+        clearNodeSubjectPtr(root, name);
+        for (Doc d : docIndex.values()) {
+            if (d.subjects != null) d.subjects.remove(name);
+        }
+        subjectMatrix.remove(name);
+        for (Map<String, Double> row : subjectMatrix.values()) row.remove(name);
+        return true;
+    }
+
+    /** 递归清指向已删主语的节点指针。 */
+    private void clearNodeSubjectPtr(SemNode n, String name) {
+        if (name.equals(n.subject)) n.subject = null;
+        for (SemNode c : n.children) clearNodeSubjectPtr(c, name);
+    }
+
+    /** 主语节点总数（载入日志/viz 用）。 */
+    public int subjectCount() {
+        return subjectIndex.size();
+    }
+
+    /** 主语系统组配置热载应用（on/共用门控/画像窗口/融合阈值/纵向水位）。返回是否发生变化。 */
+    public boolean setSubject(boolean on, double gate, int profileBatch, double simGate, int maxDocs) {
+        if (subjectOn == on && subjectGate == gate && subjectProfileBatch == profileBatch
+                && subjectSimGate == simGate && subjectMaxDocs == maxDocs) return false;
+        subjectOn = on;
+        subjectGate = gate;
+        subjectProfileBatch = profileBatch;
+        subjectSimGate = simGate;
+        subjectMaxDocs = maxDocs;
+        return true;
+    }
+
+    /** 主语系统开关状态（server 编排接入判断：开且归属题模板就位才实际判定）。 */
+    public boolean subjectOn() {
+        return subjectOn;
+    }
+
+    /** 主语归属判定共用采纳线。 */
+    public double subjectGate() {
+        return subjectGate;
+    }
+
+    /** 画像增量窗口（条）。 */
+    public int subjectProfileBatch() {
+        return subjectProfileBatch;
+    }
+
+    /** 融合相似度阈值。 */
+    public double subjectSimGate() {
+        return subjectSimGate;
+    }
+
+    /** 纵向生长水位（主语节点 doc 存量上限）。 */
+    public int subjectMaxDocs() {
+        return subjectMaxDocs;
+    }
+
+    /** 按 id 取 doc（编排层主语归属提交用；null=未知）。 */
+    public Doc docOf(String docId) {
+        return docIndex.get(docId);
+    }
+
+    /** 主语归属判定结果（只读）：编排层在判据生成事务终验后据此写 doc.subjects（延迟提交，§8.4）。 */
+    public static final class SubjectAssign {
+        public final double preProb;      // 前置题 P(谈论可命名主语)
+        public final boolean hasSubject;  // 前置题过线（subjectGate）
+        public final List<String> hits = new ArrayList<String>();                       // 过门主语正名
+        public final Map<String, Double> probs = new LinkedHashMap<String, Double>();   // 归属题 P 明细（含未过门）
+        public final List<Step> steps = new ArrayList<Step>();
+
+        SubjectAssign(double preProb, boolean hasSubject) {
+            this.preProb = preProb;
+            this.hasSubject = hasSubject;
+        }
+    }
+
+    /**
+     * 主语归属判定（§4 ①②）：前置题（是否谈论可命名主语）→ 过线则对主语表每节点一道归属题（判据=画像）。
+     * 只读判定不写任何状态——doc.subjects 由编排层在判据生成事务终验后写入（§8.4 延迟提交，失败零副作用）。
+     * 主语系统未启用/归属题模板未就位返回 null；主语表为空时只出前置题。
+     */
+    public SubjectAssign assignSubjects(String content) throws IOException {
+        if (!subjectOn || prompts == null || prompts.subjectCriterion == null) return null;
+        final Prompts ps = promptsOrThrow();
+        String tpl = ps.subjectPre(content);
+        LinkedHashMap<String, NoulSpec> pre = new LinkedHashMap<String, NoulSpec>();
+        pre.put("subject-pre", new NoulSpec(null, tpl, tpl, ps.noulNoHan, ps.noulNoLatin));
+        // 题面已拼 doc 内容：请求级 content 传 null（state 省略 content 键，防题面/状态双份原文）
+        NoulReply pr = ask("subject-pre", "SUBJECTS", null, null, pre, new ArrayList<Step>());
+        Double pp = pr.probs.get("subject-pre");
+        SubjectAssign out = new SubjectAssign(
+                pp == null ? 0.0d : pp.doubleValue(), pp != null && pp.doubleValue() >= subjectGate);
+        if (out.hasSubject && !subjectIndex.isEmpty()) {
+            LinkedHashMap<String, NoulSpec> qs = new LinkedHashMap<String, NoulSpec>();
+            for (SubjectNode s : subjectIndex.values()) {
+                String prof = s.profile == null || s.profile.trim().isEmpty()
+                        ? subjectLiteralOf(s) : s.profile;   // 慢启动期空画像：正名+别名字面归属（否则无命中→无 doc→永远抽不出画像）
+                qs.put(s.name, new NoulSpec(null, ps.subjectCriterion(s.name, subjectAliasTop5(s), prof, content),
+                        prof, ps.noulNoHan, ps.noulNoLatin));
+            }
+            NoulReply r = ask("subject-assign", "SUBJECTS", null, null, qs, out.steps);
+            for (String name : qs.keySet()) {
+                Double p = r.probs.get(name);
+                if (p == null) continue;
+                out.probs.put(name, p);
+                if (p.doubleValue() >= subjectGate) out.hits.add(name);
+            }
+        }
+        return out;
+    }
+
+    /** 归属题面别名清单：count 降序前 5（含正名），顿号连接。 */
+    private static String subjectAliasTop5(SubjectNode s) {
+        List<SubjectNode.Alias> sorted = new ArrayList<SubjectNode.Alias>(s.aliases);
+        java.util.Collections.sort(sorted, new java.util.Comparator<SubjectNode.Alias>() {
+            public int compare(SubjectNode.Alias a, SubjectNode.Alias b) { return b.count - a.count; }
+        });
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < sorted.size() && i < 5; i++) {
+            if (i > 0) sb.append('、');
+            sb.append(sorted.get(i).text);
+        }
+        return sb.toString();
     }
 
     /** 全局元信息：后端 / 模式 / 双门控 / 采纳线 / 落位总数。 */
@@ -1636,6 +2441,7 @@ public final class SemQuestTree {
         m.put("other", n.other);
         if (n.add != null) m.put("add", n.add);
         if (n.dim > 0) m.put("dim", round3(n.dim));   // 展示统一三位小数
+        if (n.subject != null) m.put("subject", n.subject);
         m.put("docCount", n.docs.size());
         return m;
     }
@@ -1682,6 +2488,7 @@ public final class SemQuestTree {
         m.put("name", n.name);
         if (n.add != null) m.put("add", n.add);
         if (n.dim > 0) m.put("dim", round3(n.dim));   // 展示统一三位小数
+        if (n.subject != null) m.put("subject", n.subject);
         if (n.ruleAdd != null) m.put("ruleAdd", n.ruleAdd);
         if (n.ruleSearch != null) m.put("ruleSearch", n.ruleSearch);
         List<Object> children = new ArrayList<Object>();
@@ -1705,6 +2512,12 @@ public final class SemQuestTree {
         m.put("path", path);
         if (n.add != null) m.put("add", n.add);
         if (n.dim > 0) m.put("dim", round3(n.dim));   // 展示统一三位小数
+        if (n.subject != null) {   // 主语画像随详情返回（viz 详情面板展示；树 payload 仍不携带画像正文）
+            m.put("subject", n.subject);
+            m.put("subjectProfile", subjectProfileOf(n.subject));
+            m.put("subjectDocs", subjectDocCount(n.subject));
+            m.put("subjectPending", pendingSubjectDocs(n.subject).size());
+        }
         List<Object> docs = new ArrayList<Object>();
         for (Doc d : n.docs) {
             LinkedHashMap<String, Object> dm = new LinkedHashMap<String, Object>();
@@ -2187,7 +3000,9 @@ public final class SemQuestTree {
                                NoulSpec dimSpec) throws IOException {
         final Prompts ps = promptsOrThrow();
         LinkedHashMap<String, NoulSpec> qs = new LinkedHashMap<String, NoulSpec>();
-        qs.put(name, new NoulSpec(null, ps.rejudgeCriterion(add, name, content),
+        SemNode subjNode = find(root, name);   // 主语指针随节点：题面判据动态拼主语（withSubject，§2.2）；no 种子保持裸判据
+        String subj = subjNode == null ? null : subjNode.subject;
+        qs.put(name, new NoulSpec(null, ps.rejudgeCriterion(withSubject(subj, add), name, content),
                 add, ps.noulNoHan, ps.noulNoLatin));
         if (dimSpec != null) qs.put("__dim__", dimSpec);
         long t0 = System.currentTimeMillis();
@@ -2600,6 +3415,7 @@ public final class SemQuestTree {
         m.put("other", n.other);
         if (n.add != null) m.put("add", n.add);
         if (n.dim > 0) m.put("dim", round3(n.dim));   // 展示统一三位小数
+        if (n.subject != null) m.put("subject", n.subject);
         m.put("docCount", n.docs.size());
         List<Object> children = new ArrayList<Object>();
         for (SemNode c : n.children) children.add(nodeMap(c));

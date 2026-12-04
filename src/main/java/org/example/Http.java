@@ -18,13 +18,14 @@ final class Http {
     /**
      * 追踪捕获（动作流 llm.* 事件的请求/响应体来源）：最近一次 POST 的 [url, 请求体, 响应体]。
      * 线程本地——决策/生成调用在请求线程或延伸线程内完成，上层动作埋点在调用返回后立即取用；
-     * 追踪开关关闭时置 null（零记录开销）。失败调用的响应体为错误摘要（动作流可见失败原因）。
+     * 追踪开关关闭时置 null（零记录开销）。失败调用的响应体为完整错误信息（状态码+响应体或异常消息）。
      */
     static final ThreadLocal<String[]> LAST_POST = new ThreadLocal<String[]>();
 
     /** POST JSON 并返回响应体；非 200 抛 IOException（带状态码与响应体，截断）。 */
     static String post(String url, String apiKey, String jsonBody, int timeoutMs) throws IOException {
         String respCapture = null;
+        String errCapture = null;
         try {
             HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setRequestMethod("POST");
@@ -48,9 +49,15 @@ final class Http {
             }
             respCapture = body;
             return body;
+        } catch (IOException e) {   // 完整错误（含状态码与响应体）随 LAST_POST 进动作流，viz 面板直读
+            errCapture = "调用失败：" + e.getMessage();
+            throw e;
+        } catch (RuntimeException e) {
+            errCapture = "调用失败：" + e;
+            throw e;
         } finally {
             LAST_POST.set(Trace.isEnabled()
-                    ? new String[] { url, jsonBody, respCapture != null ? respCapture : "（调用失败，错误见事件标题/日志）" }
+                    ? new String[] { url, jsonBody, respCapture != null ? respCapture : errCapture }
                     : null);
         }
     }

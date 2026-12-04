@@ -44,6 +44,9 @@ semquest.properties
 semquest.properties.bak*
 # 本地表数据（tables/*.json 是运行期用户数据）
 tables/
+# 运行时模型状态（viz 切模型落盘，启动回放；与 semquest.properties 同理不入库）
+runtime-model.json
+runtime-model.json.tmp
 # 服务运行日志（System.out 裸输出重定向）
 server.log
 /.qoder/

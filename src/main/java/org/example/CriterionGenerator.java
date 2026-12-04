@@ -26,7 +26,9 @@ import java.util.Map;
  */
 public interface CriterionGenerator {
 
-    /** 一次生成的产物与账单：branches 为空 = 生成方认为无值得生长的区分。 */
+    /** 一次生成的产物与账单：branches 为空 = 生成方认为无值得生长的区分。每项 {name, add 属性解释,
+     *  subject 字面主语（可 null=判定面判无主语或已承接——生成端未注入 subject 规则；
+     *  仅 grow/extend 两类生成输出，reduce 系恒 null）}。 */
     final class GrowthResult {
         public final List<String[]> branches = new ArrayList<String[]>();   // 每项 {name, add 属性解释}
         public int inputTokens;
@@ -41,18 +43,23 @@ public interface CriterionGenerator {
      * @param siblings   现有兄弟分支（每项 {name, add 属性解释}，判据空回名字）——生成须与其不重叠
      * @param nearMisses 高分落选信号：本层未过落位门控但 P 值相对高的分支判据行——生成须避开这些相近含义
      * @param samples    落兜底的正文（同步生长时就是触发本条内容）
+     * @param injectSubject 主语口径注入开关：true=判定面判有主语但未承接，模板注入 subject 规则段与
+     *                      含 subject 字段的输出示例；false=判定面判无主语或已承接，subject 段整块不出现
      */
     GrowthResult generate(String parentName, String parentAdd,
-                          List<String[]> siblings, List<String> nearMisses, List<String> samples, int maxNew)
+                          List<String[]> siblings, List<String> nearMisses, List<String> samples, int maxNew,
+                          boolean injectSubject)
             throws IOException;
 
     /**
      * 延伸生成：为拥挤节点 parentName 提出 1 个更细的子分支（串行闭环每轮一次，siblings 恒为最新状态）。
      * parentAdd=父节点属性解释（子类的公共上限，提示模型粒度要再收一层）；
-     * totalDocs=待整理存量条数；samples=存量样本（内容概述，模型从中挑最大且内部相似的一簇）。
+     * totalDocs=待整理存量条数；samples=存量样本（内容概述，模型从中挑最大且内部相似的一簇）；
+     * injectSubject=主语口径注入开关（父层无主语才注入 subject 规则，子分支字段随开关增减）。
      */
     GrowthResult generateExtend(String parentName, String parentAdd, int totalDocs,
-                                List<String[]> siblings, List<String> samples) throws IOException;
+                                List<String[]> siblings, List<String> samples, String subjectProfile,
+                                boolean injectSubject) throws IOException;
 
     /** 降维抽父：为待收拢分支组 group（每项 {name, add}，按 dimReduceBatch 凑批，一次给出多个分支）
      *  提出 1 个公共上位父分支（{name, add}），层满腾名额用；语义无法归纳时 branches 返回空。 */
@@ -69,6 +76,18 @@ public interface CriterionGenerator {
     GrowthResult reduceFix(String parentName, int limit, String name, String add,
                            List<String[]> fails, List<String> passed, String why) throws IOException;
 
+    /**
+     * 主语画像生成（DESIGN-subject-node §5/§6）：当前画像 + 增量 doc 正文（融合场景=组内多画像
+     * 逐行列举、docs 空）→ 新画像正文。正文即画像（非 JSON，不解析 branches）。
+     * 模板未配置（prompt.subject.profile 缺失）抛 IllegalStateException，编排层跳过本轮窗口
+     * （旧画像保持，留待下次；§8.2 #4 原子性——生成成功才写回）。
+     *
+     * @param subjectName 主语正名（注入题面「主语：」字段供模型对准对象，同时用于 trace 归属）
+     * @param profile     当前画像；融合场景=组内画像逐行列举
+     * @param docs        增量 doc 正文（融合场景传空列表）
+     */
+    String generateProfile(String subjectName, String profile, List<String> docs) throws IOException;
+
     /** openrouter chat completions 通用生成（与决策端点同平台不同端点，同一把 key）。 */
     final class OpenRouterGenerator implements CriterionGenerator {
         private final String url;
@@ -79,13 +98,20 @@ public interface CriterionGenerator {
         private final String extendTemplate;   // growth.extend.prompt 提示词文件内容（构造时读取）
         private final String reduceTemplate;   // prompt.dim.reduce 提示词文件内容（构造时读取；null=降维禁用）
         private final String reduceFixTemplate;   // prompt.dim.fix 提示词文件内容（构造时读取；null=修订轮跳过）
+        private final String subjectProfileTemplate;   // prompt.subject.profile 内容（构造时读取；null=画像生成/融合禁用）
+        private final String subjectRulesTemplate;   // growth.subject.rules 内容（构造时读取；null=路径未配，subject 段整块不出现）
         private final int maxTokens;           // growth.maxTokens（<=0 = 不发 max_tokens，沿用模型默认）
         private final String thinking;         // growth.thinking（none/low/medium/high；空白 = 不发 reasoning）
         private final String traceTag;         // 动作流归属表 id（viz 🔎 追踪按表过滤）
 
+        // 输出示例分支 item：按注入开关二选一——true 含 subject/subject_null_reason 字段，false 只含名字与判据
+        private static final String BRANCH_ITEM_SUBJ = "{\"name\":\"…\",\"add\":\"…\",\"subject\":\"…\",\"subject_null_reason\":\"…\"}";
+        private static final String BRANCH_ITEM_PLAIN = "{\"name\":\"…\",\"add\":\"…\"}";
+
         public OpenRouterGenerator(String url, String model, String apiKey, int timeoutMs, String promptPath,
                                    int maxTokens, String thinking, String extendPath,
-                                   String traceTag, String reducePath, String reduceFixPath) {
+                                   String traceTag, String reducePath, String reduceFixPath,
+                                   String subjectProfilePath, String subjectRulesPath) {
             this.url = url;
             this.model = model;
             this.apiKey = apiKey;
@@ -97,6 +123,10 @@ public interface CriterionGenerator {
                     ? null : PromptLoader.read("prompt.dim.reduce", reducePath);
             this.reduceFixTemplate = reduceFixPath == null || reduceFixPath.trim().isEmpty()
                     ? null : PromptLoader.read("prompt.dim.fix", reduceFixPath);
+            this.subjectProfileTemplate = subjectProfilePath == null || subjectProfilePath.trim().isEmpty()
+                    ? null : PromptLoader.read("prompt.subject.profile", subjectProfilePath);
+            this.subjectRulesTemplate = subjectRulesPath == null || subjectRulesPath.trim().isEmpty()
+                    ? null : PromptLoader.read("growth.subject.rules", subjectRulesPath);
             this.maxTokens = maxTokens;
             this.thinking = thinking != null && !thinking.trim().isEmpty() ? thinking.trim() : null;
             this.traceTag = traceTag;
@@ -104,7 +134,7 @@ public interface CriterionGenerator {
 
         public GrowthResult generate(String parentName, String parentAdd,
                                      List<String[]> siblings, List<String> nearMisses,
-                                     List<String> samples, int maxNew) throws IOException {
+                                     List<String> samples, int maxNew, boolean injectSubject) throws IOException {
             String prompt = promptTemplate
                     .replace("{parent}", parentName)
                     .replace("{parentAdd}", parentAdd == null || parentAdd.trim().isEmpty()
@@ -113,18 +143,25 @@ public interface CriterionGenerator {
                     .replace("{nearMisses}", nearMissesBlock(nearMisses))
                     .replace("{count}", String.valueOf(samples.size()))
                     .replace("{samples}", samplesBlock(samples))
-                    .replace("{maxNew}", String.valueOf(maxNew));
+                    .replace("{maxNew}", String.valueOf(maxNew))
+                    .replace("{subjectRules}", injectSubject && subjectRulesTemplate != null ? subjectRulesTemplate : "")
+                    .replace("{branchItem}", injectSubject ? BRANCH_ITEM_SUBJ : BRANCH_ITEM_PLAIN);
             return callModel("grow", parentName, prompt);
         }
 
         public GrowthResult generateExtend(String parentName, String parentAdd, int totalDocs,
-                                           List<String[]> siblings, List<String> samples) throws IOException {
+                                           List<String[]> siblings, List<String> samples,
+                                           String subjectProfile, boolean injectSubject) throws IOException {
             String prompt = extendTemplate
                     .replace("{parent}", parentName)
                     .replace("{parentAdd}", parentAdd == null ? "" : parentAdd)
                     .replace("{count}", String.valueOf(totalDocs))
                     .replace("{siblings}", siblingsBlock(siblings))
-                    .replace("{samples}", samplesBlock(samples));
+                    .replace("{samples}", samplesBlock(samples))
+                    .replace("{profile}", subjectProfile == null || subjectProfile.trim().isEmpty()
+                            ? "（无——按样本内容自行判断）" : subjectProfile)
+                    .replace("{subjectRules}", injectSubject && subjectRulesTemplate != null ? subjectRulesTemplate : "")
+                    .replace("{branchItem}", injectSubject ? BRANCH_ITEM_SUBJ : BRANCH_ITEM_PLAIN);
             return callModel("extend", parentName, prompt);
         }
 
@@ -151,6 +188,36 @@ public interface CriterionGenerator {
                     .replace("{passed}", passedBlock(passed))
                     .replace("{why}", why == null || why.trim().isEmpty() ? "（原因缺失）" : why);
             return callModel("reduce-fix", parentName, prompt);
+        }
+
+        /**
+         * 主语画像生成：模板渲染（{profile}=当前画像/组内画像列举、{docs}=增量正文编号行）→ chat
+         * completions，正文剥栅栏后即新画像（非 JSON，不解析 branches）。成功记 llm.gen 埋点
+         * （kind=subject-profile），失败由 postForContent 统一埋点后原样抛出。
+         */
+        public String generateProfile(String subjectName, String profile, List<String> docs) throws IOException {
+            if (subjectProfileTemplate == null)
+                throw new IllegalStateException("主语画像提示词未配置: prompt.subject.profile");
+            StringBuilder ds = new StringBuilder();
+            if (docs != null) {
+                for (int i = 0; i < docs.size(); i++) ds.append(i + 1).append(". ").append(docs.get(i)).append('\n');
+            }
+            String prompt = subjectProfileTemplate
+                    .replace("{subject}", subjectName)
+                    .replace("{profile}", profile == null || profile.trim().isEmpty()
+                            ? "（尚无——从下方新增内容概括）" : profile)
+                    .replace("{docs}", ds.length() == 0 ? "（无）\n" : ds.toString());
+            PostOutcome po = postForContent("subject-profile", subjectName, prompt);
+            Map<String, Object> d = new java.util.LinkedHashMap<String, Object>();
+            d.put("kind", "subject-profile");
+            d.put("model", model);
+            d.put("subject", subjectName);
+            d.put("profileLen", po.content.trim().length());
+            String[] cap = Http.LAST_POST.get();
+            Trace.record(traceTag, "llm.gen", "画像生成 · " + subjectName, d,
+                    cap == null ? null : cap[1], cap == null ? null : cap[2],
+                    po.inputTokens, po.outputTokens, po.latencyMs);
+            return po.content.trim();
         }
 
         /** 过线子名清单行（dim-fix 的 {passed} 占位符共用）。 */
@@ -215,6 +282,7 @@ public interface CriterionGenerator {
             out.outputTokens = po.outputTokens;
             Map<String, Object> parsed = Json.parseObject(po.content);
             Object arr = parsed.get("branches");
+            List<String> reasons = new ArrayList<String>();   // 与 branches 平行：subject 留空原因（提示词强制自述）
             if (arr instanceof List) {
                 for (Object o : (List<?>) arr) {
                     if (!(o instanceof Map)) continue;
@@ -222,9 +290,15 @@ public interface CriterionGenerator {
                     // add = 属性解释（生成提示词要求的新键）；兼容生成模型沿用旧键 yes 的情况
                     Object y = ((Map<?, ?>) o).get("add");
                     if (!(y instanceof String)) y = ((Map<?, ?>) o).get("yes");
+                    // subject = 字面主语（grow/extend 提示词要求的字段；缺/空/null → null，样本无明确主语）
+                    Object su = ((Map<?, ?>) o).get("subject");
+                    // subject_null_reason = subject 留空时模型自述的原因（提示词强制；动作流留痕供漏抽核查）
+                    Object nr = ((Map<?, ?>) o).get("subject_null_reason");
                     if (n instanceof String && !((String) n).trim().isEmpty()
                             && y instanceof String && !((String) y).trim().isEmpty()) {
-                        out.branches.add(new String[]{((String) n).trim(), ((String) y).trim()});
+                        out.branches.add(new String[]{((String) n).trim(), ((String) y).trim(),
+                                su instanceof String && !((String) su).trim().isEmpty() ? ((String) su).trim() : null});
+                        reasons.add(nr instanceof String ? ((String) nr).trim() : "");
                     }
                 }
             }   // 空或结构不符：视为无值得生长的区分
@@ -235,10 +309,16 @@ public interface CriterionGenerator {
             d.put("model", model);
             d.put("parent", parentName);
             List<Map<String, Object>> brs = new ArrayList<Map<String, Object>>();
-            for (String[] b : out.branches) {
+            for (int i = 0; i < out.branches.size(); i++) {
+                String[] b = out.branches.get(i);
                 Map<String, Object> bm = new java.util.LinkedHashMap<String, Object>();
                 bm.put("name", b[0]);
                 bm.put("add", b[1]);
+                if (b[2] != null) {
+                    bm.put("subject", b[2]);
+                } else if (i < reasons.size() && !reasons.get(i).isEmpty()) {
+                    bm.put("subjectNullReason", reasons.get(i));
+                }
                 brs.add(bm);
             }
             d.put("branches", brs);
@@ -321,10 +401,12 @@ public interface CriterionGenerator {
             }
         }
 
-        /** llm.gen 埋点文案（grow/extend/reduce 三种生成共用）。 */
+        /** llm.gen 埋点文案（grow/extend/reduce/subject-profile 四种生成共用）。 */
         private static String genKindLabel(String kind) {
             return "extend".equals(kind) ? "延伸生成"
-                    : "reduce".equals(kind) ? "降维抽父" : "判据生成";
+                    : "reduce".equals(kind) ? "降维抽父"
+                    : "subject-profile".equals(kind) ? "画像生成"
+                    : "判据生成";
         }
 
         /** 剥 markdown 代码栅栏（```json … ```）：部分模型爱包一层。 */
@@ -341,14 +423,22 @@ public interface CriterionGenerator {
 
     /** 零 token 确定性生成（mock 判定链路配套）：名字取触发样本尾三字，验收按子串匹配即可命中。 */
     final class MockGenerator implements CriterionGenerator {
+        public String generateProfile(String subjectName, String profile, List<String> docs) {
+            StringBuilder sb = new StringBuilder();
+            if (profile != null && !profile.trim().isEmpty()) sb.append(profile.trim()).append('；');
+            if (docs != null) for (String d : docs) sb.append(d.trim()).append('；');
+            String s = sb.toString();
+            return s.length() > 120 ? s.substring(0, 120) : s;   // mock：拼接截断即可（E2E 零 token 确定性）
+        }
         public GrowthResult generate(String parentName, String parentAdd,
                                      List<String[]> siblings, List<String> nearMisses,
-                                     List<String> samples, int maxNew) {
+                                     List<String> samples, int maxNew, boolean injectSubject) {
             return mockBranch(siblings, samples);
         }
 
         public GrowthResult generateExtend(String parentName, String parentAdd, int totalDocs,
-                                           List<String[]> siblings, List<String> samples) {
+                                           List<String[]> siblings, List<String> samples, String subjectProfile,
+                                           boolean injectSubject) {
             return mockBranch(siblings, samples);
         }
 
@@ -357,7 +447,7 @@ public interface CriterionGenerator {
             if (group == null || group.isEmpty()) return out;   // mock：组内首名加「总类」后缀做父名，判据为全组判据拼接（mock 判定沙箱用）
             StringBuilder add = new StringBuilder("涵盖");
             for (String[] g : group) add.append(g[1] == null ? g[0] : g[1]).append("；");
-            out.branches.add(new String[]{group.get(0)[0] + "总类", add.toString()});
+            out.branches.add(new String[]{group.get(0)[0] + "总类", add.toString(), null});
             return out;
         }
 
@@ -366,7 +456,7 @@ public interface CriterionGenerator {
             GrowthResult out = new GrowthResult();   // mock 修订：原父判据追加未过线子判据（mock 按子串匹配可验收通过；why 不参与 mock 组装）
             StringBuilder sb = new StringBuilder(add == null ? "" : add);
             for (String[] f : fails) sb.append("；含").append(f[1] == null ? f[0] : f[1]);
-            out.branches.add(new String[]{name, sb.toString()});
+            out.branches.add(new String[]{name, sb.toString(), null});
             return out;
         }
 
@@ -380,7 +470,7 @@ public interface CriterionGenerator {
             for (String[] sib : siblings) {
                 if (sib[0].equals(name)) return out;   // 与现有分支重名：视作已覆盖，不生长
             }
-            out.branches.add(new String[]{name, "内容表达与" + name + "相关的事"});
+            out.branches.add(new String[]{name, "内容表达与" + name + "相关的事", null});
             return out;
         }
     }

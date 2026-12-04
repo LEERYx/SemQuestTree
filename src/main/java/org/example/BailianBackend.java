@@ -74,8 +74,8 @@ public final class BailianBackend implements DecisionBackend {
             throw new IOException("百炼单请求 ≤16 题，当前 " + questions.size() + " 题：请收窄分支或拆批");
         }
         LinkedHashMap<String, Object> state = new LinkedHashMap<String, Object>();
-        state.put("rule", rule);
-        state.put("content", content);
+        if (rule != null) state.put("rule", rule);   // 纯打分请求（rule=null）省略 rule 键
+        if (content != null) state.put("content", content);   // 主语题/存量验收（content=null，内容已拼题）省略 content 键
 
         StringBuilder sb = new StringBuilder(512);
         sb.append("{\"model\":\"").append(model).append("\",\"state\":")

@@ -174,6 +174,37 @@
   #growthModel { max-width: 150px; }
   #traceToggle.growth-on { color: #5eead4; border-color: #245743; background: #173229; }
 
+  /* ── 主语表面板（DESIGN-subject-node §10 ⑤：画像编辑 + 别名增删 + 承载节点跳转；别名 chips 复用全局 .chip）── */
+  #tab-subjects { flex: 1; overflow: auto; padding: 0 12px 16px; }
+  .subj-card { background: #141a22; border: 1px solid #2a323f; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+  .subj-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+  .subj-head b { color: #5eead4; font-size: 14px; }
+  .subj-meta { color: #8b95a5; font-size: 11.5px; }
+  .subj-aliases { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 6px; }
+  .subj-aliases .alias-x { cursor: pointer; color: #f87171; font-weight: bold; padding: 0 2px; }
+  .subj-aliases .alias-in { background: transparent; border: 1px dashed #2a323f; border-radius: 10px; color: #c3cddc; font-size: 11.5px; padding: 1px 8px; }
+  .subj-profile { width: 100%; box-sizing: border-box; background: #0e1319; border: 1px solid #2a323f; border-radius: 6px; color: #e3eaf3; font-size: 12.5px; line-height: 1.5; padding: 6px 8px; resize: vertical; }
+  .subj-foot { color: #8b95a5; font-size: 11.5px; margin-top: 6px; }
+  .subj-node { color: #7cb3ff; cursor: pointer; text-decoration: underline; }
+  .subj-actions { margin-top: 6px; }
+  .subj-actions button { background: #173229; border: 1px solid #245743; color: #5eead4; border-radius: 6px; padding: 2px 12px; font-size: 12px; cursor: pointer; }
+  .subj-actions button.subj-del { background: #2a1414; border-color: #572525; color: #ef7d7d; margin-left: 8px; }
+  .subj-actions button.subj-del:hover { background: #3a1a1a; }
+
+  /* ── 树视图节点种类区分：◆根/分支（绿）◇承接叶（金）◇兜底（暗金）主语chip（紫）── */
+  .node.root > .row > .icon { color: #b48cff; }
+  .node.root > .row > .name { color: #cdb2ff; font-weight: 700; }
+  .node.other > .row > .name { color: #a08c64; }
+  .subj-chip { font-size: 10px; padding: 0 6px; border-radius: 99px; background: #1f1a2e;
+    color: #b48cff; border: 1px solid #4a3a6b; white-space: nowrap; flex-shrink: 0; }
+  .subj-inline { margin-left: auto; max-width: 38%; font-size: 11.5px; color: #9d8fd0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+  .subj-inline.open { white-space: normal; overflow: visible; text-overflow: clip; }
+  .legend { font-size: 11px; color: #5b6472; padding: 0 8px 10px; }
+  .d-subj { background: #171322; border: 1px solid #3d3057; border-radius: 8px; padding: 8px 12px; margin: 10px 0; }
+  .d-subj .subj-meta { margin-left: 8px; color: #8b95a5; font-size: 11.5px; }
+  .d-subj-prof { margin-top: 6px; font-size: 12.5px; line-height: 1.6; color: #c3b8e8; white-space: pre-wrap; }
+  
   /* ── 动作流页签（🔎 追踪开关开启后：按请求分组的会话列表 + 单开弹层看完整动作流）── */
   #tab-trace { flex: 1; overflow: auto; padding: 0 12px 16px; }
   .trace-hint { font-size: 12px; color: #8b95a5; line-height: 1.7; margin-bottom: 10px; }
@@ -377,7 +408,9 @@
     <div class="panel-head">
       <span class="hint" data-i18n="tree.hint">左键点节点看详情（内部节点同时展开/收起） · 右键加 / 改 / 删 / 延伸节点</span>
       <button class="btn" id="expandAll" data-i18n="tree.expandAll">全部展开</button>
+      <button class="btn" id="clearAll" data-i18n="tree.clearAll">清空表</button>
     </div>
+    <div class="legend" data-i18n-html="tree.legend">◆ 根/分支判据　◇ 承接叶　<span class="tag">兜底</span>兜底叶　<span class="subj-chip">主语</span>主语节点（行右侧画像点击展开 / 收起）</div>
     <div id="tree"><div class="loading" data-i18n="tree.loading">加载中…</div></div>
   </section>
   <section id="detailPanel" style="display:none">
@@ -385,6 +418,7 @@
       <button class="tab active" data-tab="detail" data-i18n="tab.detail">节点详情</button>
       <button class="tab" data-tab="quest" data-i18n="tab.quest">控制台</button>
       <button class="tab" data-tab="trace" data-i18n="tab.trace">动作流</button>
+      <button class="tab" data-tab="subjects" data-i18n="tab.subjects">主语表</button>
     </div>
     <div id="tab-detail">
       <div id="detailEmpty" class="empty" data-i18n-html="detail.empty">点击左侧任意节点<br>展示该节点的路径、判据与落位数据（内部节点含子节点列表）<br><span>未点击不显示任何内容</span></div>
@@ -395,6 +429,7 @@
       <div id="traceEmpty" class="empty" data-i18n-html="trace.empty">暂无动作流<br><span>点开右上角 🔎 开关后，每次 add / quest / 生长请求产生一个独立动作流（按请求分组，文件存档），点开任一条可看该请求的完整动作流去追溯</span></div>
       <div id="traceList"></div>
     </div>
+    <div id="tab-subjects" style="display:none"></div>
     <div id="tab-quest" style="display:none">
       <div class="q-modes" id="q-mainmodes">
         <button class="tab active" data-mode="add" data-i18n="q.modeAdd">落位 add</button>
@@ -439,6 +474,7 @@
       'mode.noul': 'noul 多选分支', 'mode.choice': 'choice 单选分支',
       'tag.noul': 'noul 多选', 'tag.choice': 'choice 单选',
       'tag.otherNoul': '兜底', 'tag.otherChoice': '兜底选项', 'badge.docCount': '落位条数',
+      'tag.subject': '主语', 'tag.subjectTitle': '挂载主语（树行右侧画像文字可点击展开 / 收起）',
       'tip.noulBody': '<b>noul · 多选分支 + 并发搜索</b><br>每层把内容与各分支判据逐一比对（P(yes) 过门控），一份内容可同时命中多个分支；检索时多路并发命中、按命中叶数排序。适合一条话术涉及多种诉求的场景。',
       'tip.choiceBody': '<b>choice · 单选逐层下行</b><br>每层一个问题，从全部选项（含兜底「以上都不符合」）中只挑一个胜出，沿单路径逐层下行；胜出置信度低于采纳线（默认 0.6）落兜底。适合互斥分类场景。',
       'modeDesc.noul': '多选：每层逐分支比对 P(yes) 过门控，一份内容可多枝落位，检索多路并发命中（判据叶 = 多标签）。',
@@ -465,7 +501,9 @@
       'toast.extendRunning': '「{node}」已在延伸中',
       'toast.extendFail': '触发延伸失败',
       'tree.expandAll': '全部展开', 'tree.loading': '加载中…',
-      'tab.detail': '节点详情', 'tab.quest': '控制台', 'tab.trace': '动作流',
+      'tree.clearAll': '清空表', 'tree.clearConfirm': '确认清空表？\n将删除全部节点、落位内容、主语与画像，仅保留空 ROOT。\n可在动作流页签回退本次清空。', 'tree.clearDone': '表已清空',
+      'tree.legend': '◆ 根/分支判据　◇ 承接叶　<span class="tag">兜底</span>兜底叶　<span class="subj-chip">主语</span>主语节点（行右侧画像点击展开 / 收起）',
+      'tab.detail': '节点详情', 'tab.quest': '控制台', 'tab.trace': '动作流', 'tab.subjects': '主语表',
       'detail.empty': '点击左侧任意节点<br>展示该节点的路径、判据与落位数据（内部节点含子节点列表）<br><span>未点击不显示任何内容</span>',
       'detail.loading': '沿路径查询中…',
       'detail.subtreeDocs': '子树落位 {n} 条', 'detail.leafDocs': '{n} 条落位',
@@ -473,6 +511,8 @@
       'detail.subContent': '子树内容', 'detail.subContentN': '子树内容 · {n}',
       'detail.loadMore': '加载更多（共 {n} 条）',
       'detail.delDoc': '删除这条落位', 'detail.docDeleted': '已删除 {id}（摘自 {n} 个叶）',
+      'detail.subjMeta': 'doc {docs} · 画像待消费 {pending}', 'subj.profHint': '点击展开 / 收起画像',
+      'subj.delConfirm': '确认删除主语「{name}」？画像与别名一并删除，挂载节点变为无主语，doc 归属记录同步移除。', 'subj.delDone': '主语已删除',
       'detail.docDelFail': '删除失败',
       'detail.otherNoul': '兜底叶不参与判定请求（无判据）——本层无真实判据过门时落位于此',
       'detail.otherChoice': '兜底选项「以上都不符合」：本层无选项胜出，或胜出置信度低于采纳线 {gate} 时落位于此',
@@ -614,6 +654,7 @@
       'mode.noul': 'noul multi-label', 'mode.choice': 'choice single-path',
       'tag.noul': 'noul multi', 'tag.choice': 'choice single',
       'tag.otherNoul': 'fallback', 'tag.otherChoice': 'fallback opt', 'badge.docCount': 'docs placed',
+      'tag.subject': 'Subject', 'tag.subjectTitle': 'Mounted subject (click the profile text on the row to expand / collapse)',
       'tip.noulBody': '<b>noul · multi-label + parallel search</b><br>Each level compares the content against every branch criterion (P(yes) must pass the gate); one utterance can hit several branches. Search fans out in parallel and ranks by number of hit leaves. Good when one utterance carries several intents.',
       'tip.choiceBody': '<b>choice · single-path descent</b><br>One question per level: pick exactly one winner from all options (including the fallback "none of the above") and descend that single path; a win below the accept line (default 0.6) falls back. Good for mutually exclusive classification.',
       'modeDesc.noul': 'Multi-label: every branch is compared at each level and P(yes) passing the gate places the content on multiple leaves; search hits in parallel (criteria leaves = multi-label).',
@@ -640,7 +681,9 @@
       'toast.extendRunning': '"{node}" is already extending',
       'toast.extendFail': 'Failed to trigger extend',
       'tree.expandAll': 'Expand all', 'tree.loading': 'Loading…',
-      'tab.detail': 'Node detail', 'tab.quest': 'Console', 'tab.trace': 'Action stream',
+      'tree.clearAll': 'Clear table', 'tree.clearConfirm': 'Clear this table?\nAll nodes, placed docs, subjects and profiles are removed, leaving an empty ROOT.\nUndo via the action-stream rollback.', 'tree.clearDone': 'Table cleared',
+      'tree.legend': '◆ root / branch criteria　◇ leaf　<span class="tag">fallback</span>fallback leaf　<span class="subj-chip">Subject</span>subject node (click the profile on the right to expand)',
+      'tab.detail': 'Node detail', 'tab.quest': 'Console', 'tab.trace': 'Action stream', 'tab.subjects': 'Subjects',
       'detail.empty': 'Click any node on the left<br>to see its path, criteria and placed docs (internal nodes list children)<br><span>Nothing shows until you click</span>',
       'detail.loading': 'Resolving path…',
       'detail.subtreeDocs': '{n} docs under subtree', 'detail.leafDocs': '{n} docs placed',
@@ -648,6 +691,8 @@
       'detail.subContent': 'Subtree content', 'detail.subContentN': 'Subtree content · {n}',
       'detail.loadMore': 'Load more ({n} total)',
       'detail.delDoc': 'Delete this placement', 'detail.docDeleted': 'Deleted {id} (removed from {n} leaf/leaves)',
+      'detail.subjMeta': '{docs} docs · {pending} pending profile', 'subj.profHint': 'click to expand / collapse',
+      'subj.delConfirm': 'Delete subject "{name}"? Profile and aliases are removed; mounted nodes become subject-less and doc attributions are dropped.', 'subj.delDone': 'Subject deleted',
       'detail.docDelFail': 'Delete failed',
       'detail.otherNoul': 'Fallback leaf takes no decision requests (no criteria) — content lands here when no real criterion passes this level',
       'detail.otherChoice': 'Fallback option "none of the above": lands here when no option wins, or the win confidence is below the accept line {gate}',
@@ -1001,7 +1046,7 @@
       state.wraps = {};
       state.selectedRow = null;
       $('#tree').innerHTML = '<div class="loading">' + esc(T('tree.loading')) + '</div>';
-      const nd = await api(T0() + '/node');   // 初始只取根一层
+      const [nd] = await Promise.all([api(T0() + '/node'), loadSubjects()]);   // 根一层 + 主语表（树行画像用，失败降级只显示 chip）
       $('#tree').innerHTML = '';
       $('#tree').appendChild(buildRow(nd.node, 0));
       $('#detailEmpty').style.display = '';
@@ -1080,7 +1125,8 @@
   // 一行（图标+名+判据）+ 子容器；左键任意节点开右侧详情，内部节点同时展开/收起一层
   function buildRow(node, depth) {
     const wrap = document.createElement('div');
-    wrap.className = 'node ' + (node.leaf ? 'leaf' : 'internal') + (node.other ? ' other' : '');
+    wrap.className = 'node ' + (node.leaf ? 'leaf' : 'internal') + (node.other ? ' other' : '')
+        + (depth === 0 ? ' root' : '');
     state.wraps[node.name] = wrap;
 
     const row = document.createElement('div');
@@ -1110,12 +1156,30 @@
       tag.textContent = T(state.mode === 'choice' ? 'tag.otherChoice' : 'tag.otherNoul');
       row.appendChild(tag);
     }
+    if (node.subject) {   // 主语节点标记（紫 chip，区分金色兜底 tag）
+      const chip = document.createElement('span');
+      chip.className = 'subj-chip';
+      chip.textContent = T('tag.subject') + ' · ' + node.subject;
+      chip.title = T('tag.subjectTitle');
+      row.appendChild(chip);
+    }
     if (node.leaf) {
       const badge = document.createElement('span');
       badge.className = 'badge' + (node.docCount ? '' : ' zero');
       badge.textContent = node.docCount;
       badge.title = T('badge.docCount');
       row.appendChild(badge);
+    }
+    if (node.subject) {   // 行右侧画像文字：从 /subjects 缓存取（树 payload 不携带画像正文），点击展开/收起
+      const sm = subjectOf(node.subject);
+      if (sm && sm.profile) {
+        const prof = document.createElement('span');
+        prof.className = 'subj-inline';
+        prof.textContent = sm.profile;
+        prof.title = sm.name + '\n' + sm.profile + '\n' + T('subj.profHint');
+        prof.onclick = e => { e.stopPropagation(); prof.classList.toggle('open'); };
+        row.appendChild(prof);
+      }
     }
     if (node.add) {
       const crit = document.createElement('div');
@@ -1209,6 +1273,15 @@
     } catch (e) {
       toast(T('toast.loadFail') + ': ' + e, true);
     }
+  };
+
+  $('#clearAll').onclick = async () => {
+    if (!confirm(T('tree.clearConfirm'))) return;
+    try {
+      await apiSend(T0() + '/clear', 'POST', {});
+      toast(T('tree.clearDone'));
+      await openTable(state.tid);
+    } catch (e) { toast(e.message, true); }
   };
 
   // ── 右键菜单 + 增加判断节点 ────────────────────────────────────
@@ -1555,6 +1628,12 @@
         + '<span class="dim-val">' + esc(info.dim) + ' / 5</span>'
         + '<span class="dim-bar"><span class="dim-fill" style="width:' + Math.min(100, info.dim / 5 * 100) + '%"></span></span></div>';
     }
+    if (info.subject) {   // 主语画像块（/leaf 随详情返回主语字段；树 payload 不带画像正文）
+      html += '<div class="d-subj"><span class="subj-chip">' + esc(T('tag.subject')) + ' · ' + esc(info.subject) + '</span>'
+        + '<span class="subj-meta">' + esc(Tf('detail.subjMeta', { docs: info.subjectDocs || 0, pending: info.subjectPending || 0 })) + '</span>'
+        + (info.subjectProfile ? '<div class="d-subj-prof">' + esc(info.subjectProfile) + '</div>' : '')
+        + '</div>';
+    }
     if (isNode) {
       html += '<div class="d-sub">' + esc(Tf('detail.children', { n: (info.children || []).length })) + '</div>';
       for (const c of (info.children || [])) {
@@ -1562,6 +1641,7 @@
             '<span class="icon" style="color:' + (c.leaf ? '#e8b64c' : '#5eead4') + '">' + (c.leaf ? '◇' : '◆') + '</span>' +
             '<span class="name"' + (c.leaf ? ' style="color:#f2d38b"' : '') + '>' + esc(c.name) + '</span>' +
             (c.other ? '<span class="tag">' + esc(T(state.mode === 'choice' ? 'tag.otherChoice' : 'tag.otherNoul')) + '</span>' : '') +
+            (c.subject ? '<span class="subj-chip">' + esc(T('tag.subject')) + ' · ' + esc(c.subject) + '</span>' : '') +
             (c.leaf ? '<span class="badge' + (c.docCount ? '' : ' zero') + '">' + c.docCount + '</span>' : '') +
             (c.dim ? '<span class="dim-mini">' + esc(T('detail.dim')) + ' ' + esc(c.dim) + '</span>' : '') +
             (c.yes || c.add ? '<div class="crit">' + (state.mode === 'choice' ? '» ' : '✓ ') + esc(c.yes || c.add) + '</div>' : '') +
@@ -1722,9 +1802,108 @@
     $('#tab-detail').style.display = name === 'detail' ? '' : 'none';
     $('#tab-quest').style.display = name === 'quest' ? '' : 'none';
     $('#tab-trace').style.display = name === 'trace' ? '' : 'none';
+    $('#tab-subjects').style.display = name === 'subjects' ? '' : 'none';
+    if (name === 'subjects') refreshSubjects();   // 切入主语表页签即拉取最新
   }
   for (const b of document.querySelectorAll('.tabs > .tab')) {
     b.onclick = () => showTab(b.dataset.tab);
+  }
+
+  // ── 主语表面板（DESIGN-subject-node §10 ⑤：画像编辑 + 别名增删；数据 GET /subjects，编辑 POST /subjects）──
+
+  let subjectsCache = [];
+  const SIM_GATE_MARK = 0.85;   // subject.simGate 默认值：撞线行加 ⚠ 提示（配置值前端不可知，仅提示性标记）
+
+  // 主语表单一缓存：树行画像（subjectOf）与主语表面板共用；openTable 时预拉，编辑后即时同步
+  function subjectOf(name) { return subjectsCache.find(s => s.name === name) || null; }
+
+  async function loadSubjects(strict) {
+    try {
+      const d = await api(T0() + '/subjects');
+      subjectsCache = d.subjects || [];
+    } catch (e) {
+      if (strict) throw e;
+      subjectsCache = [];   // 树行画像降级：无缓存只显示主语 chip，不阻塞进表
+    }
+  }
+
+  async function refreshSubjects() {
+    try {
+      await loadSubjects(true);
+      renderSubjects();
+    } catch (e) {
+      $('#tab-subjects').innerHTML = '<div style="color:#f87171;padding:12px">' + esc(e.message) + '</div>';
+    }
+  }
+
+  function renderSubjects() {
+    const el = $('#tab-subjects');
+    if (!subjectsCache.length) {
+      el.innerHTML = '<div class="empty">主语表为空<br><span>主语在判据生成时从样本字面抽取创建（subject.on=true）；'
+        + '归属命中的 doc 记入主语（docIds）——存量≤10 每条抽一次画像，之后 2→4→8→16→32 倍增封顶</span></div>';
+      return;
+    }
+    el.innerHTML = '<div style="color:#8b95a5;font-size:11.5px;padding:2px 0 8px">共 ' + subjectsCache.length
+      + ' 个主语 · 承载节点可点击跳转 · 画像直接编辑保存 · 别名回车登记 / ✕ 移除（正名不可移除）</div>'
+      + subjectsCache.map((s, i) => {
+        const aliasChips = (s.aliases || []).map(a =>
+          '<span class="chip">' + esc(a.text) + ' <i>(' + a.count + ')</i>'
+          + (a.text === s.name ? ' <i>正名</i>' : ' <b class="alias-x" data-s="' + i + '" data-t="' + esc(a.text) + '">✕</b>')
+          + '</span>').join(' ');
+        const nodes = (s.nodes || []).map(n =>
+          '<a class="subj-node" data-n="' + esc(n) + '">' + esc(n) + '</a>').join('、') || '（无承载判据节点）';
+        const simRows = Object.entries(s.sim || {}).map(([k, v]) =>
+          esc(k) + ' ' + v + (v >= SIM_GATE_MARK ? ' ⚠' : '')).join('；') || '（无）';
+        return '<div class="subj-card">'
+          + '<div class="subj-head"><b>' + esc(s.name) + '</b>'
+          + '<span class="subj-meta">doc ' + s.docCount + ' · 待消费 ' + s.pendingDocs + ' · 步长 ' + s.step + '</span></div>'
+          + '<div class="subj-aliases">' + aliasChips
+          + ' <input class="alias-in" data-s="' + i + '" placeholder="加别名…" size="8"></div>'
+          + '<textarea class="subj-profile" data-s="' + i + '" rows="3">' + esc(s.profile || '') + '</textarea>'
+          + '<div class="subj-foot">承载节点：' + nodes + ' ｜ 相似度（≥0.85 ⚠ 可融合）：' + simRows + '</div>'
+          + '<div class="subj-actions"><button class="subj-save" data-s="' + i + '">保存画像</button>'
+          + '<button class="subj-del" data-s="' + i + '">删除主语</button></div>'
+          + '</div>';
+      }).join('');
+    el.querySelectorAll('.subj-save').forEach(b => b.onclick = async () => {
+      const s = subjectsCache[+b.dataset.s];
+      const profile = b.closest('.subj-card').querySelector('.subj-profile').value.trim();
+      if (!profile) { toast('画像不能为空', true); return; }
+      try {
+        await apiSend(T0() + '/subjects', 'POST', { action: 'profile', name: s.name, profile });
+        toast('画像已保存 · ' + s.name);
+        await refreshSubjects();
+        const sm = subjectOf(s.name);   // 同步树视图：承载节点原位重建（画像文本即时可见）
+        if (sm) for (const n of (sm.nodes || [])) refreshNode(n).catch(() => {});
+      } catch (e) { toast(e.message, true); }
+    });
+    el.querySelectorAll('.subj-del').forEach(b => b.onclick = async () => {
+      const s = subjectsCache[+b.dataset.s];
+      if (!confirm(Tf('subj.delConfirm', { name: s.name }))) return;
+      const nodes = (s.nodes || []).slice();   // 先取承载节点：删除后缓存里查不到
+      try {
+        await apiSend(T0() + '/subjects', 'POST', { action: 'delete', name: s.name });
+        toast(Tf('subj.delDone', { name: s.name }));
+        await refreshSubjects();
+        for (const n of nodes) refreshNode(n).catch(() => {});   // 挂载节点紫标原位消失
+      } catch (e) { toast(e.message, true); }
+    });
+    el.querySelectorAll('.alias-x').forEach(b => b.onclick = async () => {
+      try {
+        await apiSend(T0() + '/subjects', 'POST', { action: 'alias', name: subjectsCache[+b.dataset.s].name, text: b.dataset.t, remove: true });
+        refreshSubjects();
+      } catch (e) { toast(e.message, true); }
+    });
+    el.querySelectorAll('.alias-in').forEach(inp => inp.onkeydown = async ev => {
+      if (ev.key !== 'Enter') return;
+      const text = inp.value.trim();
+      if (!text) return;
+      try {
+        await apiSend(T0() + '/subjects', 'POST', { action: 'alias', name: subjectsCache[+inp.dataset.s].name, text });
+        refreshSubjects();
+      } catch (e) { toast(e.message, true); }
+    });
+    el.querySelectorAll('.subj-node').forEach(a => a.onclick = () => selectNode(a.dataset.n));   // selectNode 内部已 showTab('detail')
   }
 
   // ── 模型选择栏（全局后端/模型，对所有表生效）───────────────────
