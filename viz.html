@@ -174,6 +174,50 @@
   #growthModel { max-width: 150px; }
   #traceToggle.growth-on { color: #5eead4; border-color: #245743; background: #173229; }
 
+  /* ── 参数控制台（⚙）：params-doc.json 渲染 + 悬停显示作用 + 写回 semquest.properties 热载 ── */
+  #paramsPanel { width: 720px; max-width: 92vw; }
+  #paramsPanel .p-scroll { max-height: 66vh; overflow: auto; margin: 12px -6px 0; padding: 0 6px; }
+  .p-group { margin-bottom: 14px; }
+  .p-group-title { font-size: 12px; letter-spacing: 2px; color: #5eead4; padding: 6px 2px 4px;
+    border-bottom: 1px dashed #232a36; margin-bottom: 4px; }
+  .p-item { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 7px; }
+  .p-item:hover { background: #1a212c; }
+  .p-item .p-label { font-size: 13px; color: #c9d2de; flex-shrink: 0; }
+  .p-item .p-key { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #5b6472;
+    flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .p-item input[type=number], .p-item input[type=text] { width: 130px; background: #0e1116;
+    border: 1px solid #2a323f; border-radius: 6px; color: #5eead4; padding: 3px 8px; font-size: 12px;
+    font-family: ui-monospace, Menlo, monospace; text-align: right; }
+  .p-item input:focus, .p-item select:focus { outline: none; border-color: #245743; }
+  .p-item input:disabled { opacity: .45; }
+  .p-item select { background: #0e1116; border: 1px solid #2a323f; border-radius: 6px;
+    color: #5eead4; padding: 3px 8px; font-size: 12px; font-family: ui-monospace, Menlo, monospace; }
+  .p-item .p-changed { color: #e8b64c; font-size: 12px; flex-shrink: 0; }
+  .p-tag { font-size: 10px; padding: 0 6px; border-radius: 99px; border: 1px solid; flex-shrink: 0; }
+  .p-tag.hot { color: #5eead4; border-color: #245743; }
+  .p-tag.lock { color: #8b95a5; border-color: #2a323f; }
+  .p-foot { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+  .p-foot .p-note { font-size: 11.5px; color: #8b95a5; flex: 1; line-height: 1.6; }
+  /* 控制台页签（参数/提示词共用 ⚙ 面板骨架）+ 提示词折叠编辑行 */
+  .p-tabs { display: flex; gap: 8px; margin-bottom: 10px; }
+  .p-tab { font-size: 12.5px; padding: 3px 14px; }
+  .p-tab.active { color: #5eead4; border-color: #245743; background: #173229; }
+  details.pr-item { display: block; border: 1px solid #1c2a3a; border-radius: 8px; margin-bottom: 8px; background: #0b1622; }
+  details.pr-item[open] { border-color: #245743; }
+  .pr-sum { display: flex; align-items: center; gap: 10px; padding: 7px 10px; cursor: pointer; user-select: none; list-style: none; }
+  .pr-sum::-webkit-details-marker { display: none; }
+  .pr-sum:hover { background: #131c28; border-radius: 8px; }
+  .pr-sum .p-label { font-size: 13px; color: #c9d2de; flex-shrink: 0; }
+  .pr-sum .p-key { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #5b6472; flex: 1;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pr-chars { font-size: 11px; color: #5b6472; flex-shrink: 0; }
+  .pr-missing { font-size: 11px; color: #ef7d7d; flex-shrink: 0; }
+  .pr-edit { padding: 0 10px 10px; }
+  .pr-edit textarea { width: 100%; box-sizing: border-box; min-height: 150px; background: #060d16;
+    border: 1px solid #1c2a3a; border-radius: 6px; color: #cbe6e0; padding: 8px; resize: vertical;
+    font: 12px/1.6 ui-monospace, Menlo, monospace; }
+  .pr-edit textarea:focus { outline: none; border-color: #245743; }
+
   /* ── 主语表面板（DESIGN-subject-node §10 ⑤：画像编辑 + 别名增删 + 承载节点跳转；别名 chips 复用全局 .chip）── */
   #tab-subjects { flex: 1; overflow: auto; padding: 0 12px 16px; }
   .subj-card { background: #141a22; border: 1px solid #2a323f; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
@@ -352,6 +396,7 @@
     <button class="btn" id="growthToggle" style="display:none">🌱</button>
     <select id="growthModel" style="display:none" data-i18n-title="hdr.growthModelTitle"></select>
     <button class="btn" id="traceToggle" style="display:none" data-i18n-title="trace.offTitle">🔎</button>
+    <button class="btn" id="paramsBtn" title="参数/提示词控制台">⚙</button>
   </div>
   <div class="hstats">
     <span id="stats"></span>
@@ -2100,6 +2145,122 @@
   }
   function stopTracePoll() {
     if (state.trace.timer) { clearTimeout(state.trace.timer); state.trace.timer = null; }
+  }
+
+  // ── 参数/提示词控制台（⚙）：页签切换；参数页拉 /api/params 渲染 paramRow，提示词页拉 /api/prompts
+  // 渲染折叠编辑行；悬停行显示作用说明；保存把改动项 POST 回服务端 → 写回配置/提示词文件 →
+  // 参数热载生效（≤2s），提示词判定组立即重铺、生成器组下次生成生效 ─────────────────
+  $('#paramsBtn').onclick = () => openConsolePanel('params');
+
+  async function openConsolePanel(tab) {
+    let d;
+    try { d = await api(tab === 'prompts' ? '/api/prompts' : '/api/params'); }
+    catch (e) { toast('清单加载失败: ' + e, true); return; }
+    const orig = {};   // key→打开时值：保存只发改动项
+    const isPrompt = tab === 'prompts';
+    const ov = openOverlay(
+      '<div class="dialog" id="paramsPanel">' +
+      '  <h3>⚙ 控制台</h3>' +
+      '  <div class="p-tabs">' +
+      '    <button class="btn p-tab' + (isPrompt ? '' : ' active') + '" data-tab="params">参数</button>' +
+      '    <button class="btn p-tab' + (isPrompt ? ' active' : '') + '" data-tab="prompts">提示词</button>' +
+      '  </div>' +
+      '  <div class="dlg-note">' + esc(d.note || '') +
+      (d.file ? '<br>' + (isPrompt ? '提示词文档' : '配置文档') + '：<code>' + esc(d.file) + '</code> · 悬停任一行显示作用说明；改动项标 ●。</div>' : '</div>') +
+      '  <div class="p-scroll" id="pScroll"></div>' +
+      '  <div class="p-foot">' +
+      '    <span class="p-note">' + (isPrompt
+        ? '「判定组」保存后立即重铺全部表；「树级规则」置换仍等于默认文本的表；「生成器组」下次生成即生效。'
+        : '「热载」保存即生效（≤2s）；「进程级」组锁定不可改，重启生效。') + '</span>' +
+      '    <button class="btn primary" id="pSave">保存</button>' +
+      '    <button class="btn" id="pClose">关闭</button>' +
+      '  </div>' +
+      '</div>');
+    const scroll = ov.querySelector('#pScroll');
+    scroll.innerHTML = (d.groups || []).map(g =>
+      '<div class="p-group"><div class="p-group-title">' + esc(g.name || '') + '</div>' +
+      (g.items || []).map(it => isPrompt ? promptRow(it, orig) : paramRow(it, orig)).join('') + '</div>').join('');
+    ov.querySelectorAll('.p-tab').forEach(b => { b.onclick = () => { ov.remove(); openConsolePanel(b.dataset.tab); }; });
+    const mark = inp => {   // 改动标记 ●：当前值 ≠ 打开时值才亮（trim 比对，参数/提示词两页签共用）
+      const row = inp.closest('.p-item, .pr-item');
+      if (!row) return;
+      const v = inp.value.trim();
+      const o = String(orig[inp.dataset.key] == null ? '' : orig[inp.dataset.key]).trim();
+      row.querySelector('.p-changed').style.display = v !== o ? '' : 'none';
+    };
+    scroll.addEventListener('input', e => { if (e.target.dataset && e.target.dataset.key) mark(e.target); });
+    scroll.addEventListener('change', e => { if (e.target.dataset && e.target.dataset.key) mark(e.target); });
+    ov.querySelector('#pClose').onclick = () => ov.remove();
+    ov.querySelector('#pSave').onclick = async () => {
+      const updates = {};
+      scroll.querySelectorAll('[data-key]').forEach(inp => {
+        if (String(inp.value).trim() !== String(orig[inp.dataset.key] == null ? '' : orig[inp.dataset.key]).trim())
+          updates[inp.dataset.key] = inp.value;   // 传原文（含换行），服务端写回原样
+      });
+      if (!Object.keys(updates).length) { toast('无改动'); return; }
+      try {
+        const r = await apiSend(isPrompt ? '/api/prompts' : '/api/params', 'POST', { updates });
+        const n = (r.updated || []).length, errs = r.errors || [];
+        if (errs.length) {
+          toast('已保存 ' + n + ' 项；失败：' + errs.map(x => x.key + '（' + x.error + '）').join('、'), true);
+          return;
+        }
+        toast('已保存 ' + n + ' 项' + (isPrompt ? '，提示词已重铺生效' : '，热载生效中（≤2s）'));
+        ov.remove();
+        if (n > 0 && !isPrompt && state.tid) {
+          try { const t = await api(T0()); state.tinfo = t; renderStats(t.meta); } catch (e) { /* 头栏门控同步失败不影响保存 */ }
+        }
+        if (n > 0) openConsolePanel(tab);   // 重开即刷新为最新值
+      } catch (e) { toast('保存失败: ' + e, true); }
+    };
+  }
+
+  /** 单提示词折叠行：<details> 展开编辑（textarea），summary=名称+键+生效方式标签+字数；
+   *  title=键名+作用说明+文件+生效方式（悬停显示）。 */
+  function promptRow(it, orig) {
+    const val = it.content == null ? '' : String(it.content);
+    orig[it.key] = val;
+    const kindLabel = { rule: '树级规则', tree: '判定组', gen: '生成器组', 'tree+gen': '判定+生成' }[it.kind] || it.kind;
+    const tip = it.key + '\n' + (it.doc || '') + '\n文件 ' + (it.file || '') + '\n生效方式：'
+      + (it.kind === 'rule' ? '保存后置换仍等于默认文本的表（自定义过的树不动）'
+        : it.kind === 'gen' ? '生成器构造时读盘，下次生成即生效'
+        : it.kind === 'tree+gen' ? '判定面保存后立即重铺 + 生成器下次构造生效'
+        : '保存后立即重铺全部表');
+    const missing = it.content == null;
+    return '<details class="pr-item"><summary class="pr-sum" title="' + esc(tip) + '">'
+      + '<span class="p-label">' + esc(it.label || it.key) + '</span>'
+      + '<span class="p-key">' + esc(it.key) + '</span>'
+      + '<span class="p-tag hot">' + esc(kindLabel) + '</span>'
+      + (missing ? '<span class="pr-missing">文件不存在</span>' : '<span class="pr-chars">' + val.length + ' 字</span>')
+      + '<span class="p-changed" style="display:none">●</span></summary>'
+      + '<div class="pr-edit"><textarea data-key="' + esc(it.key) + '" placeholder="提示词模板正文（占位符 {xxx} 由代码替换；置空保存会被拒绝）">' + esc(val) + '</textarea></div>'
+      + '</details>';
+  }
+
+  /** 单参数行：控件按 type 渲染（bool=开/关下拉、number/int=数字框、text=文本框），
+   *  title=键名+作用说明+生效方式（悬停显示）。 */
+  function paramRow(it, orig) {
+    const val = it.value == null ? '' : String(it.value);
+    orig[it.key] = val;
+    const tip = it.key + '\n' + (it.doc || '') + '\n默认 ' + (it.dft == null ? '—' : it.dft)
+      + (it.hot ? '\n保存即热载生效（≤2s）' : '\n进程级参数，重启生效');
+    const tag = it.hot ? '<span class="p-tag hot">热载</span>' : '<span class="p-tag lock">进程级</span>';
+    let inp;
+    if (it.type === 'bool') {
+      inp = '<select data-key="' + esc(it.key) + '"' + (it.locked ? ' disabled' : '') + '>'
+        + '<option value="true"' + (val === 'true' ? ' selected' : '') + '>开</option>'
+        + '<option value="false"' + (val !== 'true' ? ' selected' : '') + '>关</option></select>';
+    } else if (it.type === 'number' || it.type === 'int') {
+      inp = '<input data-key="' + esc(it.key) + '" type="number" value="' + esc(val) + '"'
+        + (it.min != null ? ' min="' + it.min + '"' : '') + (it.max != null ? ' max="' + it.max + '"' : '')
+        + (it.step != null ? ' step="' + it.step + '"' : (it.type === 'int' ? ' step="1"' : ''))
+        + (it.locked ? ' disabled' : '') + '>';
+    } else {
+      inp = '<input data-key="' + esc(it.key) + '" type="text" value="' + esc(val) + '"' + (it.locked ? ' disabled' : '') + '>';
+    }
+    return '<div class="p-item" title="' + esc(tip) + '"><span class="p-label">' + esc(it.label || it.key) + '</span>'
+      + '<span class="p-key">' + esc(it.key) + '</span>' + tag + inp
+      + '<span class="p-changed" style="display:none">●</span></div>';
   }
 
   /** 轮询动作流（2s）：拉全局会话列表（按请求分组），全量缓存后重绘（默认只显最近 10 条会话）。 */

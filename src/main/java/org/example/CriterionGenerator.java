@@ -55,26 +55,33 @@ public interface CriterionGenerator {
      * 延伸生成：为拥挤节点 parentName 提出 1 个更细的子分支（串行闭环每轮一次，siblings 恒为最新状态）。
      * parentAdd=父节点属性解释（子类的公共上限，提示模型粒度要再收一层）；
      * totalDocs=待整理存量条数；samples=存量样本（内容概述，模型从中挑最大且内部相似的一簇）；
+     * subject=父层主语名（画像行「主语：」字段）；
+     * subjectProfile=主语画像（父层主语指针非空时传入；模板 {profileLine} 行有画像才拼出「主语：名+画像」，无画像整行不出现防污染注意力）；
      * injectSubject=主语口径注入开关（父层无主语才注入 subject 规则，子分支字段随开关增减）。
      */
     GrowthResult generateExtend(String parentName, String parentAdd, int totalDocs,
-                                List<String[]> siblings, List<String> samples, String subjectProfile,
-                                boolean injectSubject) throws IOException;
+                                List<String[]> siblings, List<String> samples, String subject,
+                                String subjectProfile, boolean injectSubject) throws IOException;
 
     /** 降维抽父：为待收拢分支组 group（每项 {name, add}，按 dimReduceBatch 凑批，一次给出多个分支）
-     *  提出 1 个公共上位父分支（{name, add}），层满腾名额用；语义无法归纳时 branches 返回空。 */
-    GrowthResult reduce(String parentName, int limit, List<String[]> group) throws IOException;
+     *  提出 1 个公共上位父分支（{name, add}），层满腾名额用；语义无法归纳时 branches 返回空。
+     *  subject=仓主语名、profile=仓主语画像（主语隔离分簇产物；{profileLine} 行有画像才拼出
+     *  「主语：名+画像」，无画像整行不出现）。 */
+    GrowthResult reduce(String parentName, int limit, List<String[]> group, String subject, String profile) throws IOException;
 
     /**
      * 降维抽父修订（自修正轮，DESIGN-dim-matrix-cluster §6）：上次提出的父分支（name/add）验收后有
      * 未过线子分支 fails（每项 {name, add}），已过线子名 passed，why=上轮验收未过的具体原因
      * （contain 各子 P 值一览，或维度验收未过的父/成员维度分对比——动态反馈防修订重蹈拼接覆辙）
      * ——带反馈修订父分支属性解释，使其涵盖全部子分支；返回修订版（branches[0]={name, add}），
-     * 生成方认为无法修订时 branches 空。模板未配置（prompt.dim.fix 缺失）抛 IllegalStateException，
+     * 生成方认为无法修订时 branches 空。subject=仓主语名、profile=仓主语画像（同 reduce，
+     * {profileLine} 行有画像才拼出「主语：名+画像」）；
+     * 模板未配置（prompt.dim.fix 缺失）抛 IllegalStateException，
      * 编排层跳过修订轮退回现状。
      */
     GrowthResult reduceFix(String parentName, int limit, String name, String add,
-                           List<String[]> fails, List<String> passed, String why) throws IOException;
+                           List<String[]> fails, List<String> passed, String why, String subject,
+                           String profile) throws IOException;
 
     /**
      * 主语画像生成（DESIGN-subject-node §5/§6）：当前画像 + 增量 doc 正文（融合场景=组内多画像
@@ -150,7 +157,7 @@ public interface CriterionGenerator {
         }
 
         public GrowthResult generateExtend(String parentName, String parentAdd, int totalDocs,
-                                           List<String[]> siblings, List<String> samples,
+                                           List<String[]> siblings, List<String> samples, String subject,
                                            String subjectProfile, boolean injectSubject) throws IOException {
             String prompt = extendTemplate
                     .replace("{parent}", parentName)
@@ -158,25 +165,27 @@ public interface CriterionGenerator {
                     .replace("{count}", String.valueOf(totalDocs))
                     .replace("{siblings}", siblingsBlock(siblings))
                     .replace("{samples}", samplesBlock(samples))
-                    .replace("{profile}", subjectProfile == null || subjectProfile.trim().isEmpty()
-                            ? "（无——按样本内容自行判断）" : subjectProfile)
+                    .replace("{profileLine}", profileLine(subject, "这批内容谈论的主语对象；生成时贴合此语境", subjectProfile))
                     .replace("{subjectRules}", injectSubject && subjectRulesTemplate != null ? subjectRulesTemplate : "")
                     .replace("{branchItem}", injectSubject ? BRANCH_ITEM_SUBJ : BRANCH_ITEM_PLAIN);
             return callModel("extend", parentName, prompt);
         }
 
-        public GrowthResult reduce(String parentName, int limit, List<String[]> group) throws IOException {
+        public GrowthResult reduce(String parentName, int limit, List<String[]> group, String subject,
+                                   String profile) throws IOException {
             if (reduceTemplate == null)
                 throw new IllegalStateException("降维提示词未配置: prompt.dim.reduce");
             String prompt = reduceTemplate
                     .replace("{parent}", parentName)
                     .replace("{limit}", String.valueOf(limit))
+                    .replace("{profileLine}", profileLine(subject, "这批分支谈论的主语对象；抽父时贴合此语境", profile))
                     .replace("{group}", siblingsBlock(group));
             return callModel("reduce", parentName, prompt);
         }
 
         public GrowthResult reduceFix(String parentName, int limit, String name, String add,
-                                      List<String[]> fails, List<String> passed, String why) throws IOException {
+                                      List<String[]> fails, List<String> passed, String why, String subject,
+                                      String profile) throws IOException {
             if (reduceFixTemplate == null)
                 throw new IllegalStateException("降维修订提示词未配置: prompt.dim.fix");
             String prompt = reduceFixTemplate
@@ -184,6 +193,7 @@ public interface CriterionGenerator {
                     .replace("{limit}", String.valueOf(limit))
                     .replace("{name}", name)
                     .replace("{add}", add == null ? "" : add)
+                    .replace("{profileLine}", profileLine(subject, "这批分支谈论的主语对象；抽父时贴合此语境", profile))
                     .replace("{fails}", siblingsBlock(fails))
                     .replace("{passed}", passedBlock(passed))
                     .replace("{why}", why == null || why.trim().isEmpty() ? "（原因缺失）" : why);
@@ -218,6 +228,14 @@ public interface CriterionGenerator {
                     cap == null ? null : cap[1], cap == null ? null : cap[2],
                     po.inputTokens, po.outputTokens, po.latencyMs);
             return po.content.trim();
+        }
+
+        /** 主语画像条件行（三种生成的 {profileLine} 占位符共用）：有画像才拼出「主语：名+画像」整行
+         *  （行尾换行；风格对齐画像题面「主语：{subject}」字段行），无画像返回空串整行不出现——
+         *  防「（无）」式空占位污染注意力。subject=主语名（调用点保证画像非空时必非空）。 */
+        private static String profileLine(String subject, String note, String profile) {
+            return profile == null || profile.trim().isEmpty() ? ""
+                    : "主语：" + subject.trim() + "（" + note + "）；主语画像：" + profile.trim() + "\n";
         }
 
         /** 过线子名清单行（dim-fix 的 {passed} 占位符共用）。 */
@@ -437,12 +455,13 @@ public interface CriterionGenerator {
         }
 
         public GrowthResult generateExtend(String parentName, String parentAdd, int totalDocs,
-                                           List<String[]> siblings, List<String> samples, String subjectProfile,
-                                           boolean injectSubject) {
+                                           List<String[]> siblings, List<String> samples, String subject,
+                                           String subjectProfile, boolean injectSubject) {
             return mockBranch(siblings, samples);
         }
 
-        public GrowthResult reduce(String parentName, int limit, List<String[]> group) {
+        public GrowthResult reduce(String parentName, int limit, List<String[]> group, String subject,
+                                   String profile) {
             GrowthResult out = new GrowthResult();
             if (group == null || group.isEmpty()) return out;   // mock：组内首名加「总类」后缀做父名，判据为全组判据拼接（mock 判定沙箱用）
             StringBuilder add = new StringBuilder("涵盖");
@@ -452,7 +471,8 @@ public interface CriterionGenerator {
         }
 
         public GrowthResult reduceFix(String parentName, int limit, String name, String add,
-                                      List<String[]> fails, List<String> passed, String why) {
+                                      List<String[]> fails, List<String> passed, String why, String subject,
+                                      String profile) {
             GrowthResult out = new GrowthResult();   // mock 修订：原父判据追加未过线子判据（mock 按子串匹配可验收通过；why 不参与 mock 组装）
             StringBuilder sb = new StringBuilder(add == null ? "" : add);
             for (String[] f : fails) sb.append("；含").append(f[1] == null ? f[0] : f[1]);

@@ -1,0 +1,133 @@
+{
+  "note": "参数控制台文档：key=semquest.properties 配置键，doc=悬停显示的作用说明。hot=true 保存即写回配置文件并热载生效（≤2s）；hot=false 为进程级参数（locked=true 不可在线修改，重启生效）。dft=代码内默认值（配置文件缺省时的生效值）。",
+  "groups": [
+    {
+      "name": "全局门控与超时",
+      "items": [
+        { "key": "addGate", "label": "落位门控", "type": "number", "min": 0.01, "max": 1, "step": 0.05, "dft": "0.5", "hot": true,
+          "doc": "add 逐层下行判定：分支 P(yes) ≥ 此值才继续下探收编。调高从严（宁落兜底不进错类），调低从松。热载应用到全部 noul 表。" },
+        { "key": "questGate", "label": "检索门控", "type": "number", "min": 0.01, "max": 1, "step": 0.05, "dft": "0.3", "hot": true,
+          "doc": "quest 检索判据走「哪怕一丝关联」的卑微姿态，P(yes) ≥ 此值即命中下探。语义强度与落位不同，通常低于落位门控，宁宽进不错过。" },
+        { "key": "choiceGate", "label": "choice 采纳线", "type": "number", "min": 0.01, "max": 1, "step": 0.05, "dft": "0.6", "hot": true,
+          "doc": "choice 表（单选逐层下行）整条路径概率连乘 ≥ 此值才算命中，低于即终止视为无命中。" },
+        { "key": "questCacheSize", "label": "查询缓存容量", "type": "int", "min": 0, "max": 99999, "dft": "256", "hot": true,
+          "doc": "每表 LFU 查询缓存条数：相同查询直接回缓存零模型调用；0=关闭缓存。" },
+        { "key": "timeoutMs", "label": "单请求超时", "type": "int", "min": 1000, "max": 600000, "dft": "30000", "hot": true,
+          "doc": "决策/生成单请求超时（毫秒）。热载后按当前 provider/model 重建后端生效。" }
+      ]
+    },
+    {
+      "name": "横向生长",
+      "items": [
+        { "key": "growth.enabled", "label": "兜底生长总开关", "type": "bool", "dft": "false", "hot": true,
+          "doc": "add 落兜底叶时按内容生成新分支判据入树（断路层长新枝）。头栏 🌱 开关是运行时覆盖（优先于本值），重启回本值。" },
+        { "key": "growth.maxNew", "label": "单次新枝数", "type": "int", "min": 1, "max": 10, "dft": "2", "hot": true,
+          "doc": "单次横向生长最多生成的新分支数。" },
+        { "key": "growth.maxBranches", "label": "层分支上限", "type": "int", "min": 2, "max": 200, "dft": "20", "hot": true,
+          "doc": "层内分支数上限：达到即触发层满降维（主语隔离分簇抽公共上位父腾名额）；降维未腾出名额则拒绝生长。" },
+        { "key": "growth.nearMiss.gate", "label": "高分落选信号线", "type": "number", "min": 0, "max": 1, "step": 0.05, "dft": "0.3", "hot": true,
+          "doc": "断路层本次判定未过落位门控但 P ≥ 此值的分支判据注入生成语境，防生成相近分支（判据已有，零额外调用）。" },
+        { "key": "growth.dimGate", "label": "维度验收开关", "type": "bool", "dft": "true", "hot": true,
+          "doc": "生长/延伸入树前打维度分，子维度必须 > 父维度（更细致），不过 undoGrow 回滚；打分失败降级放行。" },
+        { "key": "growth.maxTokens", "label": "生成 token 上限", "type": "int", "min": 0, "max": 100000, "dft": "0", "hot": true,
+          "doc": "生成请求 max_tokens（0=不发，沿用模型默认）；限住思考型模型的输出量，把生长墙钟从几十秒压到几秒。" },
+        { "key": "growth.thinking", "label": "生成 reasoning 档位", "type": "text", "dft": "none", "hot": true,
+          "doc": "生成模型 reasoning 开关档位：none/low/medium/high；none 或空白=不发 reasoning 参数。" },
+        { "key": "growth.splitAt", "label": "延伸水位基数", "type": "int", "min": 10, "max": 100000, "dft": "255", "hot": true,
+          "doc": "节点延伸自动触发的存量水位基数（实际水位 = 本值 × splitFactor）：判据节点存量超过即自动纵向拆细。" },
+        { "key": "growth.splitFactor", "label": "延伸水位系数", "type": "number", "min": 0.1, "max": 10, "step": 0.1, "dft": "0.7", "hot": true,
+          "doc": "延伸水位系数，与水位基数相乘得实际触发水位。" },
+        { "key": "growth.extend", "label": "节点延伸总开关", "type": "bool", "dft": "true", "hot": true,
+          "doc": "纵向生长总开关：拥挤节点串行闭环拆细（每轮生成 1 个更细子类→入树→存量逐条重判迁移），直到收编完或撞终止条件。" },
+        { "key": "growth.extend.maxNew", "label": "单次延伸轮数", "type": "int", "min": 1, "max": 50, "dft": "8", "hot": true,
+          "doc": "单次延伸最多新增子分支轮数（每轮生成 1 个更细子类）。" },
+        { "key": "growth.extend.samples", "label": "延伸样本条数", "type": "int", "min": 5, "max": 200, "dft": "40", "hot": true,
+          "doc": "延伸每轮送生成的存量样本条数上限（模型从中挑最大且内部相似的一簇）。" }
+      ]
+    },
+    {
+      "name": "doc 级出检过滤",
+      "items": [
+        { "key": "docFilter", "label": "doc 过滤开关", "type": "bool", "dft": "false", "hot": true,
+          "doc": "quest 命中叶后对叶内内容逐条判定相关性，滤掉与查询无关的返回——层判定只保证叶子相关，doc 过滤补齐判定链最后一环。" },
+        { "key": "docFilterGate", "label": "doc 相关性采纳线", "type": "number", "min": 0, "max": 1, "step": 0.05, "dft": "0.6", "hot": true,
+          "doc": "P(相关) ≥ 此值才随结果返回（独立于检索门控：doc 相关性与层判定语义强度不同）。" },
+        { "key": "docFilter.batch", "label": "单批判定条数", "type": "int", "min": 1, "max": 100, "dft": "20", "hot": true,
+          "doc": "单次打包判定条数（分批多次调用，单批 prompt 规模恒定）。" },
+        { "key": "docFilter.maxLen", "label": "doc 截断上限", "type": "int", "min": 50, "max": 10000, "dft": "200", "hot": true,
+          "doc": "判据里 doc 原文截断上限（字符）：只求判定相关性，防长文撑爆单批。" },
+        { "key": "docFilter.maxDocs", "label": "单次过滤总量上限", "type": "int", "min": 1, "max": 2000, "dft": "100", "hot": true,
+          "doc": "单次 quest 待过滤 doc 总量上限（跨命中叶去重）：超过则响应 confirmRequired 返回未过滤结果，前端确认后带 confirm=true 重发才执行——大花销必须过用户点头这道闸。" }
+      ]
+    },
+    {
+      "name": "类目意图截断",
+      "items": [
+        { "key": "questCatScope", "label": "类目截断开关", "type": "bool", "dft": "false", "hot": true,
+          "doc": "quest 每层每个子节点双题同请求（关系判定+完全包含判定）：P(包含) ≥ 门值直接收编该子树全部落位内容（不下探不过滤 docFilter），第一步就能触发省一次往返时延。" },
+        { "key": "questCatGate", "label": "类目包含门值", "type": "number", "min": 0, "max": 1, "step": 0.05, "dft": "0.85", "hot": true,
+          "doc": "类目完全包含门值：全库扫描类查询（「与用户有关的全部信息」）对单类的包含分天然在 0.68~0.97，非扫描查询距此很远——门值区分两类查询。" },
+        { "key": "questCatScope.maxDocs", "label": "类目收编总量上限", "type": "int", "min": 1, "max": 5000, "dft": "200", "hot": true,
+          "doc": "命中子树 doc 数超过即走 confirm 确认后才全量返回。" }
+      ]
+    },
+    {
+      "name": "层满降维",
+      "items": [
+        { "key": "dimReduce", "label": "降维总开关", "type": "bool", "dft": "false", "hot": true,
+          "doc": "层内分支达 growth.maxBranches 且新内容落兜底时：主语隔离分簇→逐批点火抽公共上位父→全簇验收挂入，腾出层内名额。" },
+        { "key": "dimContainGate", "label": "contain 验收线", "type": "number", "min": 0, "max": 1, "step": 0.05, "dft": "0.8", "hot": true,
+          "doc": "降维 contain 验收：新父判据对簇内每个成员的包含 P 值 ≥ 此值，全过才整批挂入（全过才过，不做局部挂入）。" },
+        { "key": "dimCheck", "label": "父维度验收开关", "type": "bool", "dft": "true", "hot": true,
+          "doc": "新父维度分须小于簇内全部有分成员（父须更抽象，防拼接罗列推高维度）；false=跳过维度验收只看 contain。" },
+        { "key": "dimReduceBatch", "label": "点火批容量", "type": "int", "min": 2, "max": 20, "dft": "3", "hot": true,
+          "doc": "单个点火批的簇内成员数上限（批内 ≥2 才抽公共父，防单节点复述式抽父）。" },
+        { "key": "dimSweep", "label": "顺带收编开关", "type": "bool", "dft": "false", "hot": true,
+          "doc": "点火成功后层内剩余合格节点一次批量 contain 扫描，过线全部并入新父（每挂 1 个腾 1 名额）——分错簇的节点在这里被救回。" }
+      ]
+    },
+    {
+      "name": "相关度矩阵分簇",
+      "items": [
+        { "key": "dimMatrix", "label": "矩阵分簇开关", "type": "bool", "dft": "false", "hot": true,
+          "doc": "相关度矩阵×维度双信号分簇：开=矩阵就绪时 argmax 落座分簇（仓内截尾均值资格线+唯一最强伙伴，不硬分允许落单），关=纯维度 θ 断裂切批。新分支创建时四来源打分入阵。" },
+        { "key": "dimMatrixMaxPairs", "label": "单次打分对数上限", "type": "int", "min": 0, "max": 1000, "dft": "0", "hot": true,
+          "doc": "单次打包打分的对数上限保险丝（0=不限）：防超大层一次性打分请求过大。" }
+      ]
+    },
+    {
+      "name": "主语系统",
+      "items": [
+        { "key": "subject.on", "label": "主语系统总开关", "type": "bool", "dft": "false", "hot": true,
+          "doc": "doc 进库双题判定：前置题（内容是否谈论可命名主语）→ 过线则对主语表逐节点归属题（判据=画像）；主语指针（节点 subject 字段）系统自维护。" },
+        { "key": "subject.gate", "label": "归属命中线", "type": "number", "min": 0, "max": 1, "step": 0.05, "dft": "0.5", "hot": true,
+          "doc": "主语归属判定 P(yes) ≥ 此值记入 doc.subjects 并挂主语指针。" },
+        { "key": "subject.profile.batch", "label": "画像增量窗口", "type": "int", "min": 4, "max": 500, "dft": "32", "hot": true,
+          "doc": "主语画像增量生成的 doc 窗口：归属命中积压达到触发画像融合更新（慢启动门控：存量 ≤10 步长 1，之后倍增到本值封顶）。" },
+        { "key": "subject.simGate", "label": "主语相似撞线", "type": "number", "min": 0, "max": 1, "step": 0.05, "dft": "0.85", "hot": true,
+          "doc": "画像增量后相似度扫描：两主语画像相似度 ≥ 此值判定同一对象，触发融合（偏置宁可 no）。" },
+        { "key": "subject.maxDocs", "label": "主语存量上限", "type": "int", "min": 8, "max": 2000, "dft": "64", "hot": true,
+          "doc": "主语名下 doc 存量上限：超过触发该主语承载节点纵向生长拆细。" }
+      ]
+    },
+    {
+      "name": "进程级参数（重启生效）",
+      "items": [
+        { "key": "server.port", "label": "服务端口", "type": "int", "min": 1, "max": 65535, "dft": "8787", "hot": false, "locked": true,
+          "doc": "可视化服务监听端口。进程级参数：重启生效，不可在线修改。" },
+        { "key": "server.data", "label": "旧版数据文件", "type": "text", "dft": "tree-data.json", "hot": false, "locked": true,
+          "doc": "旧版单树数据文件路径（自动迁移源）。进程级：重启生效。" },
+        { "key": "server.viz", "label": "页面文件", "type": "text", "dft": "viz.html", "hot": false, "locked": true,
+          "doc": "可视化页面文件路径（磁盘实时读，改完刷新即生效）。进程级：重启生效。" },
+        { "key": "server.tables", "label": "多表目录", "type": "text", "dft": "tables", "hot": false, "locked": true,
+          "doc": "多表持久化目录（每表一个 <id>.json）。进程级：重启生效。" },
+        { "key": "schema", "label": "预制 schema", "type": "text", "dft": "driver-intent-schema.json", "hot": false, "locked": true,
+          "doc": "预制层级分支 schema 文件（类似建表的字段声明，demo 表用）。进程级：重启生效。" },
+        { "key": "backend", "label": "首选后端", "type": "text", "dft": "jev", "hot": false, "locked": true,
+          "doc": "启动首选决策后端 provider（jev|openrouter|bailian|mock）。运行时切换走头栏模型下拉（切换即落盘重启回放）。" },
+        { "key": "trace.enabled", "label": "动作流默认开关", "type": "bool", "dft": "true", "hot": false, "locked": true,
+          "doc": "viz 动作流默认开关，重启回本值；运行时用头栏 🔎 按钮热切换。" }
+      ]
+    }
+  ]
+}

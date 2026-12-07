@@ -1,0 +1,82 @@
+{
+  "note": "提示词控制台文档：key=semquest.properties 配置键，键值指向 prompts/ 下的提示词文件（UTF-8 纯文本），doc=悬停显示的作用说明。kind=生效方式：rule=树级规则（建表默认值存进表落盘，保存后置换仍等于旧默认文本的表，自定义过的树不动）；tree=判定组（保存后立即重铺全部表）；gen=生成器组（生成器构造时读盘，保存后下次生成即生效）；tree+gen=双装载（判定面重铺生效 + 生成器构造时读）。占位符 {xxx} 由代码在请求时替换。",
+  "groups": [
+    {
+      "name": "树级规则",
+      "items": [
+        { "key": "prompt.rule.add", "label": "树级规则（add 侧）", "kind": "rule", "file": "prompts/rule-add.txt",
+          "doc": "建表默认的落位判定规则正文：写入每片分支判据的规则前缀（schema.ruleAdd 随表落盘），约束 add 下行时「输入内容与哪个分支判据相符」的判定口径。保存后仅置换仍等于旧默认文本的表，用户在 viz 里自定义过规则的树不受影响；置换即落盘。" },
+        { "key": "prompt.rule.search", "label": "树级规则（search 侧）", "kind": "rule", "file": "prompts/rule-search.txt",
+          "doc": "建表默认的检索判定规则正文：约束 quest 检索时「查询内容在寻找哪个分支下的内容」的判定口径（与 add 侧分野——检索姿态更宽）。保存后仅置换仍等于旧默认文本的表；置换即落盘。" }
+      ]
+    },
+    {
+      "name": "判定判据与检索",
+      "items": [
+        { "key": "prompt.noul.add.criterion", "label": "noul 落位判据题", "kind": "tree", "file": "prompts/noul-add-criterion.txt",
+          "doc": "noul 表 add 下行时逐分支问「这条内容是否与此分支含义有关」的单题模板，占位符 {add}=分支判据正文。P ≥ 落位门控即收编进该分支。" },
+        { "key": "prompt.noul.search.criterion", "label": "noul 检索判据题", "kind": "tree", "file": "prompts/noul-search-criterion.txt",
+          "doc": "noul 表 quest 检索时逐分支判「相关」的模板，占位符 {name}=节点名、{add}=判据正文——判据已有的事实相关信息是否可能与用户想找的内容有关。P ≥ 检索门控即命中下探。" },
+        { "key": "prompt.noul.search.query", "label": "检索句规范化题", "kind": "tree", "file": "prompts/noul-search-query.txt",
+          "doc": "检索前把用户原始输入规范成检索句的模板，占位符 {query}=原始输入。产出替换进检索判据题的比对对象。" },
+        { "key": "prompt.noul.no.han", "label": "非中文否决判据", "kind": "tree", "file": "prompts/noul-no-han.txt",
+          "doc": "中文树对纯西文内容的快速否决判据行，占位符 {add}=分支判据——「并非以下情况」。随落位判据同请求发出，零额外调用。" },
+        { "key": "prompt.noul.no.latin", "label": "非英文否决判据", "kind": "tree", "file": "prompts/noul-no-latin.txt",
+          "doc": "英文树对纯中文内容的快速否决判据行，占位符 {add}=分支判据。随落位判据同请求发出，零额外调用。" },
+        { "key": "prompt.choice.add.root", "label": "choice 根层题面", "kind": "tree", "file": "prompts/choice-add-root.txt",
+          "doc": "choice 表（单选逐层下行）根层的落位题面前缀：「这句话最符合哪一类」，代码拼接选项清单与待判内容。零占位符。" },
+        { "key": "prompt.choice.add.node", "label": "choice 子层题面", "kind": "tree", "file": "prompts/choice-add-node.txt",
+          "doc": "choice 表非根层的落位题面前缀，占位符 {node}=当前节点名，代码拼接该节点下的选项清单。" },
+        { "key": "prompt.choice.search.root", "label": "choice 检索根层题面", "kind": "tree", "file": "prompts/choice-search-root.txt",
+          "doc": "choice 表根层的检索题面前缀（检索姿态与落位不同）。未配置即继承 add 侧同键（choice.add.root）。" },
+        { "key": "prompt.choice.search.node", "label": "choice 检索子层题面", "kind": "tree", "file": "prompts/choice-search-node.txt",
+          "doc": "choice 表非根层的检索题面前缀，占位符 {node}=当前节点名。未配置即继承 add 侧同键（choice.add.node）。" },
+        { "key": "prompt.choice.other", "label": "兜底选项文案", "kind": "tree", "file": "prompts/choice-other.txt",
+          "doc": "choice 落位/检索选项清单尾部的「以上都不符合」兜底选项文案：命中它即视为无匹配分支（noul 落兜底同理触发生长）。" }
+      ]
+    },
+    {
+      "name": "doc 过滤与类目截断",
+      "items": [
+        { "key": "prompt.docfilter.criterion", "label": "doc 出检过滤判据", "kind": "tree", "file": "prompts/doc-filter-prompt.txt",
+          "doc": "检索前 doc 级过滤的判据模板，占位符 {yes}=表内配置的 docFilter 判据——逐条问落位内容「与 state 的内容或寻找的信息是否有强相关性」，未过线的不进检索候选。docFilter.on 开启才启用。" },
+        { "key": "prompt.quest.catscope", "label": "类目意图截断题", "kind": "tree", "file": "prompts/cat-scope-prompt.txt",
+          "doc": "类目意图截断的判定模板，占位符 {query}=检索句、{criterion}=分支判据——问查询想找的范围是否强包含该判据所囊括的全部内容，成立则整枝截断（查询范围比判据窄时该枝全不相关）。catScope.on 开启才启用。" }
+      ]
+    },
+    {
+      "name": "维度与降维",
+      "items": [
+        { "key": "growth.dim.question", "label": "维度评分题", "kind": "tree", "file": "prompts/dim-question.txt",
+          "doc": "判据维度打分模板，占位符 {judge}=判据正文——判据圈定的语义范围属于 0~5 哪一档（范围越大分越低）。维度递进验收（子须细于父）、矩阵分簇资格线共用此题。" },
+        { "key": "prompt.dim.reduce.contain", "label": "降维包含验收题", "kind": "tree", "file": "prompts/reduce-contain-prompt.txt",
+          "doc": "降维挂入前的包含性验收模板，占位符 {parentAdd}=父判据、{criterion}=子判据——父判据范围须强包含每个子判据所囊括的全部内容（一个都不能少）才准整批挂入新父。未配置即禁用降维验收（机制中止）。" },
+        { "key": "prompt.dim.pair", "label": "判据配对分档题", "kind": "tree", "file": "prompts/dim-pair-question.txt",
+          "doc": "相关度矩阵分簇的配对判定模板，占位符 {b}=伙伴判据、{same}={sim}=主语同异前缀——两判据语义远近分档（邻域/远隔等），矩阵路径据此算两两分值选最强伙伴。未配置即矩阵分簇禁用（退纯维度断裂切批）。" },
+        { "key": "prompt.dim.reduce", "label": "降维抽父生成题", "kind": "gen", "file": "prompts/reduce-prompt.txt",
+          "doc": "层满降维时整批分支抽公共上位父的生成模板，占位符 {parent}=层名、{limit}=层分支上限、{group}=待收拢分支清单、{profileLine}=主语条件行（批内主语有画像才拼出）。生成器构造时读盘，保存后下次降维即生效。" },
+        { "key": "prompt.dim.fix", "label": "降维判据修订题", "kind": "gen", "file": "prompts/dim-fix-prompt.txt",
+          "doc": "降维验收不过时的父判据修订模板，占位符 {name}={add}=新父名与判据、{passed}={fails}=已过/未过成员、{why}=失败原因、{limit}={parent}、{profileLine}=主语条件行。修订后全簇重验，达轮次上限整批弃置。生成器构造时读盘，保存后下次降维即生效。" }
+      ]
+    },
+    {
+      "name": "生长与主语",
+      "items": [
+        { "key": "growth.prompt", "label": "横向生长生成题", "kind": "gen", "file": "prompts/growth-prompt.txt",
+          "doc": "add 落兜底触发横向生长的判据生成模板，占位符 {parent}={parentAdd}=层名与属性解释、{count}={samples}=兜底条数与内容、{branchItem}=已落选分支（高分落选信号）、{maxNew}=单次新枝上限、{subjectRules}=主语抽取规则（有主语未承接才注入）。生成器构造时读盘，保存后下次生长即生效。" },
+        { "key": "growth.extend.prompt", "label": "延伸拆细生成题", "kind": "gen", "file": "prompts/growth-extend-prompt.txt",
+          "doc": "节点过拥挤（水位 splitAt×splitFactor）自动/手动延伸的拆细生成模板，占位符 {parent}={parentAdd}、{count}={samples}=存量与样本、{branchItem}=兄弟分支、{subjectRules}=主语抽取规则、{profileLine}=主语条件行（节点挂主语且有画像才拼出）。生成器构造时读盘，保存后下次延伸即生效。" },
+        { "key": "growth.subject.rules", "label": "生成端主语抽取规则", "kind": "gen", "file": "prompts/growth-subject-rules.txt",
+          "doc": "拼进生长/延伸生成题的 subject 字段抽取规则：判断样本主要谈论对象并抽取字面称谓（不改写、不概括）。生成器构造时读盘，保存后下次生成即生效。" },
+        { "key": "prompt.subject.profile", "label": "主语画像抽取题", "kind": "tree+gen", "file": "prompts/subject-profile.txt",
+          "doc": "从主语下落位内容抽画像的生成模板，占位符 {subject}=主语名、{profile}=当前画像（迭代修订）、{docs}=落位内容样本。双装载：判定面（保存后立即重铺生效）+ 画像抽取生成器（构造时读盘）。未配置即禁用画像抽取。" },
+        { "key": "prompt.subject.pre", "label": "主语预判题", "kind": "tree", "file": "prompts/subject-pre.txt",
+          "doc": "add 内容的主语预判模板，占位符 {content}=内容——「谈论着一个可以指名的主语对象」与否（泛泛陈述不算）。未配置即禁用主语预判。" },
+        { "key": "prompt.subject.criterion", "label": "主语承接判定题", "kind": "tree", "file": "prompts/subject-criterion.txt",
+          "doc": "主语归属判定模板，占位符 {subject}=主语名、{aliases}=别名清单、{profile}=主语画像、{content}=内容——内容是否谈论该主语，命中即承接挂载。未配置即禁用承接判定。" },
+        { "key": "prompt.subject.sim", "label": "画像合并相似题", "kind": "tree", "file": "prompts/subject-sim.txt",
+          "doc": "两主语画像是否同一对象的判定模板，占位符 {profileA}={profileB}=两份画像——同一对象即并主语（别名合并）。未配置即禁用画像合并。" }
+      ]
+    }
+  ]
+}
