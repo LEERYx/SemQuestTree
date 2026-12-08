@@ -189,9 +189,22 @@ prompt.dim.fix=prompts/dim-fix-prompt.txt
 subject.on=false
 subject.gate=0.5
 subject.profile.batch=32
+# 画像字数上限（提示词约束概述风格，代码按句末标点截断兜底护栏）
+subject.profile.maxChars=500
 subject.simGate=0.85
 subject.maxDocs=64
 prompt.subject.pre=prompts/subject-pre.txt
 prompt.subject.criterion=prompts/subject-criterion.txt
 prompt.subject.profile=prompts/subject-profile.txt
 prompt.subject.sim=prompts/subject-sim.txt
+
+# ── 主语分区层 + quest 主语探测（DESIGN-subject-node 分区节）──
+# 表开启 subject.on 后可经 /api/t/<id>/subject-restructure 把第一层重组为分区层：
+# 有主语分区节点（subject=主语名，add=null 不参与判定）+ 无主语节点——
+# add 落位按主语命中路由进分区（分区缺失懒创建；未命中/无主语进无主语节点）；
+# quest 三段式：①主语探测题（每主语一道，问「问题是否和该主语对象可能有关系」）→
+# ②P ≥ quest.subjectGate 的主语分区并行下探（题面拼「主语：名 + 主语画像」公共信息）→
+# ③无主语节点一次全查；未命中主语只跑无主语节点。分区路由层永不参与层满降维。
+# prompt.quest.subjects 缺省（未配）=探测环节禁用，分区检索只跑无主语节点；非分区表不受影响。
+quest.subjectGate=0.6
+prompt.quest.subjects=prompts/quest-subjects-prompt.txt

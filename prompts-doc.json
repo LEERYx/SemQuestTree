@@ -75,7 +75,9 @@
         { "key": "prompt.subject.criterion", "label": "主语承接判定题", "kind": "tree", "file": "prompts/subject-criterion.txt",
           "doc": "主语归属判定模板，占位符 {subject}=主语名、{aliases}=别名清单、{profile}=主语画像、{content}=内容——内容是否谈论该主语，命中即承接挂载。未配置即禁用承接判定。" },
         { "key": "prompt.subject.sim", "label": "画像合并相似题", "kind": "tree", "file": "prompts/subject-sim.txt",
-          "doc": "两主语画像是否同一对象的判定模板，占位符 {profileA}={profileB}=两份画像——同一对象即并主语（别名合并）。未配置即禁用画像合并。" }
+          "doc": "两主语画像是否同一对象的判定模板，占位符 {profileA}={profileB}=两份画像——同一对象即并主语（别名合并）。未配置即禁用画像合并。" },
+        { "key": "prompt.quest.subjects", "label": "quest主语探测题", "kind": "tree", "file": "prompts/quest-subjects-prompt.txt",
+          "doc": "分区表 quest 三段式第一段：主语表每主语一道探测题，占位符 {subject}=正名、{aliases}=别名前5、{profile}=画像或字面、{query}=检索句——用户的问题是否可能和该主语对象有关系，P ≥ quest.subjectGate 的分区并行下探。未配置即禁用探测，分区检索只跑无主语节点。" }
       ]
     }
   ]

@@ -167,6 +167,10 @@ public final class SemQuestServer {
         for (Table t : tables.values()) {
             synchronized (t) {
                 applyTreeRuntime(cfg, t.tree);
+                if (t.tree.autoZoneIfNeeded()) {   // 载入自动分区：开主语且第一层挂着判据 → 直接重组，不靠手动按钮
+                    persistTable(t);
+                    System.out.println("[载入] 表「" + t.name + "」第一层自动重组为主语分区");
+                }
             }
         }
         // 判定提示词铺到全部表（装载已在上文 fail-fast 完成），并记为热载/保存重铺的变化检测基线
@@ -269,6 +273,10 @@ public final class SemQuestServer {
                                 applyDimReduce(cfg, t.tree);
                                 applyDimMatrix(cfg, t.tree);
                                 applySubject(cfg, t.tree);
+                                if (t.tree.autoZoneIfNeeded()) {   // 主语组热载开启后的自动分区（同载入口径）
+                                    persistTable(t);
+                                    System.out.println("[热载] 表「" + t.name + "」第一层自动重组为主语分区");
+                                }
                             }
                         }
                         // 提示词热载：全部来自提示词文件；装载失败（路径未配置/文件不可读/空白）即保留旧值
@@ -537,8 +545,12 @@ public final class SemQuestServer {
                     continue;
                 }
                 if (!tree.hasNode(parent)) {
-                    System.out.println("[回放] 跳过增长记录 " + name + "：父节点 " + parent + " 已不存在");
-                    continue;
+                    // parent 是主语分区（收编归位后 grown 指向分区名）：主语表已先行灌回，懒建分区再挂
+                    if (tree.subjectOf(parent) != null) tree.ensureZone(parent);
+                    if (!tree.hasNode(parent)) {
+                        System.out.println("[回放] 跳过增长记录 " + name + "：父节点 " + parent + " 已不存在");
+                        continue;
+                    }
                 }
                 tree.addNode(parent, name, add);
                 Object su = g.get("subject");   // 字面主语指针随记录恢复（主语表由 subjects 键独立回放，不重复登记）
@@ -882,6 +894,12 @@ public final class SemQuestServer {
                 json(ex, 404, "{\"error\":" + Json.str("未知表: " + id) + "}");
                 return;
             }
+            if ("trace".equals(action)) {
+                // 只读全局 Trace 环形缓冲，不碰表树：不进表锁——否则会被同表进行中的 add/quest
+                // 阻塞到响应结束，viz 等待进度圈的轮询全程拿不到增量事件
+                new TraceHandler().handle(t, ex);
+                return;
+            }
             // 表级锁：同表所有动作（含判定与落盘）串行执行，不同表并行——树与统计计数非线程安全
             synchronized (t) {
                 route(t, ex, action);
@@ -945,10 +963,22 @@ public final class SemQuestServer {
                 new ExtendHandler(cfg, backend, gstate).handle(t, ex);   // session 开在异步任务线程内（extendTask）
             } else if ("subjects".equals(action)) {
                 new SubjectsHandler().handle(t, ex);
+            } else if ("subject-restructure".equals(action)) {
+                if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+                    ex.sendResponseHeaders(405, -1);
+                    return;
+                }
+                Trace.Session ts = Trace.beginSession(t.id, "subject-restructure", null);
+                try {
+                    Map<String, Object> out = t.tree.restructureZones();   // 第一层重组为分区层（幂等）
+                    persistTable(t);
+                    Trace.record(t.id, "act.subject-restructure", "第一层重组为分区层", out, null, null, 0, 0, 0);
+                    json(ex, 200, Json.write(out));
+                } finally {
+                    Trace.endSession(ts);
+                }
             } else if ("doc".equals(action)) {
                 new DocHandler().handle(t, ex);
-            } else if ("trace".equals(action)) {
-                new TraceHandler().handle(t, ex);
             } else if ("clear".equals(action)) {
                 if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
                     ex.sendResponseHeaders(405, -1);
@@ -2108,9 +2138,16 @@ public final class SemQuestServer {
                                 sd, null, null, 0, 0, 0);
                         if (sa.created) {
                             subjectFirstProfile(t, gen, sa.name,
-                                    java.util.Collections.singletonList(content));   // 新建即首抽（§5 慢启动起点）
+                                    java.util.Collections.singletonList(content), cfg);   // 新建即首抽（§5 慢启动起点）
                         }
                     }
+                }
+                // 新枝主语归位：归属未承接场景生长发生在落兜 parent（无主语分区/普通节点）下——
+                // 登记主语后把新枝移入其主语分区（分区节点懒建，第一层）；grown parent 同步防重启回放复活错位
+                String subjPtr = t.tree.nodeSubjectOf(name);
+                if (subjPtr != null) {
+                    String zoneName = t.tree.moveToZone(parent, name, subjPtr);
+                    if (zoneName != null && !zoneName.equals(parent)) rec.put("parent", zoneName);
                 }
                 if (childDim != null) t.tree.setDim(name, childDim);   // 维度分回存节点（下次作为父验收基准）
                 LinkedHashMap<String, Object> br = new LinkedHashMap<String, Object>();
@@ -2153,6 +2190,16 @@ public final class SemQuestServer {
                 ? "横向生长完成 · 收编「" + newLeaf + "」"
                 : "横向生长全回滚（" + rolledBack.size() + " 候选均未过验收）",
                 fd, null, null, 0, 0, 0);
+        if (newLeaf != null && t.tree.nodeSubjectOf(newLeaf) != null && !t.tree.zoned()) {
+            // 未分区结构首次收编挂主语：全量分区化（新枝已由收编段 moveToZone 归位，规范化器幂等收敛）；
+            // 已分区结构归位已在收编段就地完成，这里不再重复重组（省一次 bustQuestCache 全量扫描）
+            t.tree.restructureZones();
+            persistTable(t);
+            Trace.record(t.id, "act.subject-zone", "第一层规范化重组为主语分区", null, null, null, 0, 0, 0);
+        } else if (t.tree.autoZoneIfNeeded()) {   // 未挂主语收编：仅未分区结构触发自动分区
+            persistTable(t);
+            Trace.record(t.id, "act.subject-zone", "第一层自动重组为主语分区", null, null, null, 0, 0, 0);
+        }
     }
 
     /**
@@ -2178,6 +2225,14 @@ public final class SemQuestServer {
         }
         List<String[]> layer = t.tree.branchView(parent);   // 遍历快照：抽出的新父不在快照，不参与遍历
         if (layer == null || layer.isEmpty()) return false;
+        boolean zoneRoute = false;   // 分区路由层判定：children 里出现分区节点即路由层（分区化后 ROOT 的第一层）——
+        for (String[] b : layer) {   // 分区节点是路由结构无判据，永不降维点火；主语分区自身的判据子层（children 全判据叶）不受影响，照常点火
+            if (t.tree.isZoneNode(b[0])) { zoneRoute = true; break; }
+        }
+        if (zoneRoute) {
+            traceDim(t, parent, null, null, null, "skip", "分区路由层不参与降维", 0, 0, 0);
+            return false;
+        }
         double containGate = t.tree.dimContainGate();
         int batchSize = t.tree.dimReduceBatch();
         boolean sweep = t.tree.dimSweepOn();
@@ -2198,6 +2253,7 @@ public final class SemQuestServer {
             List<String[]> pend = new ArrayList<String[]>();
             for (String[] cur : batchNodes) {
                 if (absorbed.contains(cur[0]) || tmpNames.contains(cur[0])) continue;   // 前批收编/点火已处理
+                if (t.tree.isZoneNode(cur[0])) continue;   // 分区节点不收编（降维防护：路由层永不参与）
                 pend.add(cur);
             }
         // 点火组（≥2 才抽公共父，防单节点复述式抽父；超 batch 截前段，尾部节点留层等收编）
@@ -2922,6 +2978,7 @@ public final class SemQuestServer {
                 cfg.getInt("subject.profile.batch", 32),
                 cfg.getDouble("subject.simGate", 0.85),
                 cfg.getInt("subject.maxDocs", 64));
+        tree.setQuestSubjectGate(cfg.getDouble("quest.subjectGate", 0.6));   // quest 主语探测独立门控（宽语义「可能有关系」）
     }
 
     /** 树级运行时配置统一重铺（检索缓存容量/双门控/choice 门/docFilter/catScope/dimReduce/dimMatrix/主语组）：
@@ -3043,6 +3100,20 @@ public final class SemQuestServer {
                 cfg.get("prompt.subject.profile", null), cfg.get("growth.subject.rules", null));
     }
 
+    /** 画像字数护栏：超出 subject.profile.maxChars（默认 500）按句末标点截断——提示词已约束概述风格与上限，护栏防 LLM 超标。 */
+    private static String clampProfile(String profile, Config cfg) {
+        if (profile == null) return null;
+        int max = cfg.getInt("subject.profile.maxChars", 500);
+        if (profile.length() <= max) return profile;
+        String head = profile.substring(0, max);
+        int cut = -1;
+        for (int i = head.length() - 1; i >= 0; i--) {
+            char ch = head.charAt(i);
+            if (ch == '。' || ch == '！' || ch == '？' || ch == '\n' || ch == '；') { cut = i + 1; break; }
+        }
+        return cut > 0 ? head.substring(0, cut) : head;
+    }
+
     /**
      * 主语画像增量窗口检查（§5）：任一命中主语 pending（seq &gt; lastProfileSeq）达到当前存量对应步长
      * （慢启动门控：存量≤10 步长 1，之后倍增封顶 subject.profile.batch）→ 构造画像生成器融合出新画像写回
@@ -3061,7 +3132,7 @@ public final class SemQuestServer {
         for (String name : due) {
             List<String> pending = t.tree.pendingSubjectDocs(name);
             try {
-                String profile = gen.generateProfile(name, t.tree.subjectProfileOf(name), pending);
+                String profile = clampProfile(gen.generateProfile(name, t.tree.subjectProfileOf(name), pending), cfg);
                 if (profile == null || profile.trim().isEmpty()) throw new IllegalStateException("画像生成为空");
                 t.tree.applySubjectProfile(name, profile);
                 Map<String, Object> d = new LinkedHashMap<String, Object>();
@@ -3070,7 +3141,7 @@ public final class SemQuestServer {
                 d.put("profile", profile);
                 Trace.record(t.id, "act.subject-profile",
                         "画像增量 · " + name + "（+" + pending.size() + " doc）", d, null, null, 0, 0, 0);
-                subjectSimAndMerge(t, gen, name);
+                subjectSimAndMerge(t, gen, name, cfg);
             } catch (Exception e) {
                 Map<String, Object> d = new LinkedHashMap<String, Object>();
                 d.put("subject", name);
@@ -3086,10 +3157,10 @@ public final class SemQuestServer {
      * 触发 doc 在归属判定时主语表还不存在（归属无命中挂不上 docIds），不在此首抽则慢启动门控
      * 永远等不到第一次。生成失败保持空画像，留待后续归属命中触发窗口重试（§8.2 #4 口径）。
      */
-    private static void subjectFirstProfile(Table t, CriterionGenerator gen, String name, List<String> samples) {
+    private static void subjectFirstProfile(Table t, CriterionGenerator gen, String name, List<String> samples, Config cfg) {
         if (gen == null || samples == null || samples.isEmpty()) return;
         try {
-            String profile = gen.generateProfile(name, "", samples);
+            String profile = clampProfile(gen.generateProfile(name, "", samples), cfg);
             if (profile == null || profile.trim().isEmpty()) throw new IllegalStateException("画像生成为空");
             t.tree.applySubjectProfile(name, profile);
             Map<String, Object> d = new LinkedHashMap<String, Object>();
@@ -3098,7 +3169,7 @@ public final class SemQuestServer {
             d.put("profile", profile);
             Trace.record(t.id, "act.subject-profile",
                     "首抽画像 · " + name + "（新建主语，" + samples.size() + " 条样本）", d, null, null, 0, 0, 0);
-            subjectSimAndMerge(t, gen, name);
+            subjectSimAndMerge(t, gen, name, cfg);
         } catch (Exception e) {
             Map<String, Object> d = new LinkedHashMap<String, Object>();
             d.put("subject", name);
@@ -3113,7 +3184,7 @@ public final class SemQuestServer {
      * 名单经连通分量展开（间接撞线成员并入）后 &gt;1 组 → 组内多画像一次性融合生成新画像，树侧
      * mergeSubjects 六步融合。融合在当前变更会话快照保护下（§8.3）；生成失败跳过融合（矩阵行已更新，下次窗口重试）。
      */
-    private static void subjectSimAndMerge(Table t, CriterionGenerator gen, String name) {
+    private static void subjectSimAndMerge(Table t, CriterionGenerator gen, String name, Config cfg) {
         List<String> hitNames;
         try {
             hitNames = t.tree.subjectSimScan(name);
@@ -3137,9 +3208,18 @@ public final class SemQuestServer {
         try {
             StringBuilder pb = new StringBuilder();   // 组内画像逐行列举作为「当前画像」输入（docs 空）
             for (String s : comp) pb.append("- ").append(s).append("：").append(t.tree.subjectProfileOf(s)).append('\n');
-            String merged = gen.generateProfile(name, pb.toString(), new ArrayList<String>());
+            String merged = clampProfile(gen.generateProfile(name, pb.toString(), new ArrayList<String>()), cfg);
             if (merged == null || merged.trim().isEmpty()) throw new IllegalStateException("融合画像生成为空");
             Map<String, Object> rep = t.tree.mergeSubjects(comp, merged);
+            // grown 记录的 subject 字段同步正名迁移：否则重启回放 setNodeSubject 会把融合前的指针写回（分区错位）
+            Object keepName = rep.get("keep");
+            if (keepName instanceof String) {
+                for (Map<String, Object> rec : t.grown) {
+                    Object su = rec.get("subject");
+                    if (su instanceof String && comp.contains(su) && !su.equals(keepName)) rec.put("subject", keepName);
+                }
+            }
+            persistTable(t);   // 融合改动（主语表/树指针/别名/grown）立即落盘，防中途异常丢失
             Map<String, Object> d = new LinkedHashMap<String, Object>(rep);
             d.put("trigger", name);
             Trace.record(t.id, "act.subject-merge",
@@ -3505,7 +3585,7 @@ public final class SemQuestServer {
                     break;
                 }
                 if (subjAttach != null && subjAttach.created) {
-                    subjectFirstProfile(t, gen, subjAttach.name, plan.samples);   // 新建即首抽（验收已过，锁外）
+                    subjectFirstProfile(t, gen, subjAttach.name, plan.samples, cfg);   // 新建即首抽（验收已过，锁外）
                 }
                 rounds++;
                 movedAll += movedThis;
@@ -3748,7 +3828,7 @@ public final class SemQuestServer {
                 // 判定面顺序（§4）：① 主语判定面（subject-pre → subject-assign @ SUBJECTS）→ ② 判据树语义面
                 // （add @ ROOT 起）——归属判定用入库前主语表（只读），事件随判定即时入流
                 SemQuestTree.SubjectAssign subj = subjectAssignOf(t, ((String) cv).trim(), id);
-                SemQuestTree.AddReport rep = t.tree.add(id, ((String) cv).trim());
+                SemQuestTree.AddReport rep = t.tree.add(id, ((String) cv).trim(), subj);   // 主语判定随行（分区表分区路由）
                 LinkedHashMap<String, Object> out = new LinkedHashMap<String, Object>(t.tree.metaMap());
                 out.put("id", id);
                 out.put("leaves", new ArrayList<Object>(rep.leaves));
@@ -3846,7 +3926,7 @@ public final class SemQuestServer {
                         ? ((String) iv).trim() : "U-" + Long.toString(System.currentTimeMillis(), 36) + "-" + i;
                 try {
                     SemQuestTree.SubjectAssign subj = subjectAssignOf(t, ((String) cv).trim(), id);   // ① 主语判定面（前置→归属，只读）
-                    SemQuestTree.AddReport rep = t.tree.add(id, ((String) cv).trim());                 // ② 判据树语义面（@ ROOT 起）
+                    SemQuestTree.AddReport rep = t.tree.add(id, ((String) cv).trim(), subj);          // ② 判据树语义面（分区表分区路由）
                     LinkedHashMap<String, Object> r = new LinkedHashMap<String, Object>();
                     r.put("id", id);
                     r.put("leaves", new ArrayList<Object>(rep.leaves));

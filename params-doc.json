@@ -104,10 +104,14 @@
           "doc": "主语归属判定 P(yes) ≥ 此值记入 doc.subjects 并挂主语指针。" },
         { "key": "subject.profile.batch", "label": "画像增量窗口", "type": "int", "min": 4, "max": 500, "dft": "32", "hot": true,
           "doc": "主语画像增量生成的 doc 窗口：归属命中积压达到触发画像融合更新（慢启动门控：存量 ≤10 步长 1，之后倍增到本值封顶）。" },
+        { "key": "subject.profile.maxChars", "label": "画像字数上限", "type": "int", "min": 100, "max": 20000, "dft": "500", "hot": true,
+          "doc": "首次抽取/增量/融合生成的画像正文字数上限（提示词已约束概述风格，超出按句末标点截断兜底护栏）。" },
         { "key": "subject.simGate", "label": "主语相似撞线", "type": "number", "min": 0, "max": 1, "step": 0.05, "dft": "0.85", "hot": true,
           "doc": "画像增量后相似度扫描：两主语画像相似度 ≥ 此值判定同一对象，触发融合（偏置宁可 no）。" },
         { "key": "subject.maxDocs", "label": "主语存量上限", "type": "int", "min": 8, "max": 2000, "dft": "64", "hot": true,
-          "doc": "主语名下 doc 存量上限：超过触发该主语承载节点纵向生长拆细。" }
+          "doc": "主语名下 doc 存量上限：超过触发该主语承载节点纵向生长拆细。" },
+        { "key": "quest.subjectGate", "label": "quest主语探测门", "type": "number", "min": 0.05, "max": 1, "step": 0.05, "dft": "0.6", "hot": true,
+          "doc": "分区表 quest 三段式第一段：主语探测题 P ≥ 此值的主语分区才并行下探（问「问题是否和该主语对象可能有关系」，宽语义故独立于 subject.gate）。未命中主语只跑无主语节点。" }
       ]
     },
     {

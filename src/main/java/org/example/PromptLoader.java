@@ -19,7 +19,8 @@ import java.nio.file.Paths;
  * 可选降维键：prompt.dim.reduce.contain / prompt.dim.pair——未配置即禁用对应子机制；
  * 可选生长键：growth.prompt、growth.extend.prompt——真实后端生长/延伸必配（生成器构造时读取），
  * mock 后端走 MockGenerator 不读文件。
- * 可选主语键：prompt.subject.{pre,criterion,profile,sim}——未配置即禁用主语判定/画像融合对应子机制。
+ * 可选主语键：prompt.subject.{pre,criterion,profile,sim}——未配置即禁用主语判定/画像融合对应子机制；
+ * 可选 quest 主语探测键：prompt.quest.subjects——未配置即禁用 quest 主语探测环节（分区检索只跑无主语节点）。
  */
 final class PromptLoader {
     private PromptLoader() { }
@@ -79,7 +80,8 @@ final class PromptLoader {
                 readOptional("prompt.subject.pre", cfg.get("prompt.subject.pre", null)),
                 readOptional("prompt.subject.criterion", cfg.get("prompt.subject.criterion", null)),
                 readOptional("prompt.subject.profile", cfg.get("prompt.subject.profile", null)),
-                readOptional("prompt.subject.sim", cfg.get("prompt.subject.sim", null)));
+                readOptional("prompt.subject.sim", cfg.get("prompt.subject.sim", null)),
+                readOptional("prompt.quest.subjects", cfg.get("prompt.quest.subjects", null)));
     }
 
     /** 树级规则（建表默认与热载置换共用）：prompt.rule.{add,search} 配置的提示词文件内容，必配。 */

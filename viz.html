@@ -56,6 +56,29 @@
   .empty span { font-size: 12px; color: #454e5c; }
   .loading, .error { color: #8b95a5; margin-top: 20px; }
   .error { color: #ef7d7d; }
+/* ── 等待进度圈：add/quest 等待期间轮询本表动作流增量，事件逐行追加 + 圆环随事件数推进 ── */
+  .q-progress { margin-top: 20px; min-width: 0; }
+  .q-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .q-ring { width: 30px; height: 30px; transform: rotate(-90deg); flex: none; }
+  .q-ring circle { fill: none; stroke-width: 3.2; }
+  .q-ring-bg { stroke: #22304a; }
+  .q-ring-fg { stroke: #5eead4; stroke-linecap: round; stroke-dasharray: 97.4; stroke-dashoffset: 97.4;
+    transition: stroke-dashoffset .35s ease; }
+  @keyframes qBreath { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: .25; } }
+  .q-ring-fg.breathing { animation: qBreath 1.4s ease-in-out infinite; }
+  .q-ring-pct { font-size: 12px; font-family: ui-monospace, Menlo, monospace; color: #5eead4; flex: none; }
+  .q-ring-text { font-size: 12px; color: #8b95a5; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; min-width: 0; flex: 1; }
+  .q-evlist { margin-top: 8px; max-height: 190px; overflow-y: auto; display: flex; flex-direction: column;
+    gap: 3px; padding-right: 4px; }
+  /* 滚动裁切边上的半行文字看着像重影：内容溢出时顶部渐隐，被裁的行优雅淡出（未溢出不启用，首行完整显示） */
+  .q-evlist.overflow { -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 18px);
+    mask-image: linear-gradient(180deg, transparent 0, #000 18px); }
+  .q-ev { font-size: 12px; color: #77808f; line-height: 1.55; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .q-ev.now { color: #a9b4c5; }
+  .q-ev-n { color: #4d586a; font-family: ui-monospace, Menlo, monospace; font-size: 11px;
+    margin-right: 5px; }
   .d-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
   .d-name { font-family: ui-monospace, Menlo, monospace; font-size: 18px;
     color: #f2d38b; font-weight: 700; }
@@ -173,6 +196,7 @@
   #growthToggle.growth-on { color: #5eead4; border-color: #245743; background: #173229; }
   #growthModel { max-width: 150px; }
   #traceToggle.growth-on { color: #5eead4; border-color: #245743; background: #173229; }
+  #qprogToggle.growth-on { color: #5eead4; border-color: #245743; background: #173229; }
 
   /* ── 参数控制台（⚙）：params-doc.json 渲染 + 悬停显示作用 + 写回 semquest.properties 热载 ── */
   #paramsPanel { width: 720px; max-width: 92vw; }
@@ -234,6 +258,8 @@
   .subj-actions button { background: #173229; border: 1px solid #245743; color: #5eead4; border-radius: 6px; padding: 2px 12px; font-size: 12px; cursor: pointer; }
   .subj-actions button.subj-del { background: #2a1414; border-color: #572525; color: #ef7d7d; margin-left: 8px; }
   .subj-actions button.subj-del:hover { background: #3a1a1a; }
+  button.subj-zone { background: #17253a; border: 1px solid #24406b; color: #7cb3ef; border-radius: 6px; padding: 3px 14px; font-size: 12px; cursor: pointer; }
+  button.subj-zone:hover { background: #1e3050; }
 
   /* ── 树视图节点种类区分：◆根/分支（绿）◇承接叶（金）◇兜底（暗金）主语chip（紫）── */
   .node.root > .row > .icon { color: #b48cff; }
@@ -396,6 +422,7 @@
     <button class="btn" id="growthToggle" style="display:none">🌱</button>
     <select id="growthModel" style="display:none" data-i18n-title="hdr.growthModelTitle"></select>
     <button class="btn" id="traceToggle" style="display:none" data-i18n-title="trace.offTitle">🔎</button>
+    <button class="btn" id="qprogToggle" title="等待进度圈开关">⏳</button>
     <button class="btn" id="paramsBtn" title="参数/提示词控制台">⚙</button>
   </div>
   <div class="hstats">
@@ -578,6 +605,8 @@
       'q.phSearch': '输入自然语言检索语句',
       'q.emptyAdd': '请输入内容正文', 'q.emptySearch': '请输入检索语句',
       'q.loadingAdd': '逐层判定落位中…', 'q.loadingQuest': '逐层判定中…',
+      'q.progAdd': '落位 · 启动判定', 'q.progQuest': '检索 · 启动判定',
+      'q.progWaiting': '等待上游返回…（已等 {s} 秒）',
       'q.importing': '批量导入中 {done}/{total} · 第 {i}/{n} 片',
       'q.importGrow': '{parent} 下长出新枝「{name}」，本条已收编',
       'q.importGrew': '批量导入完成：本次生长 {n} 个新枝',
@@ -655,6 +684,10 @@
       'growth.switchedOff': '已关闭自我生长',
       'growth.switchFail': '生长设置失败',
       'trace.onTitle': '动作追踪已开启（点击关闭）',
+      'qprog.onTitle': '等待进度圈已开启：落位/检索等待期间实时显示动作流事件与进度圈（点击关闭）',
+      'qprog.offTitle': '等待进度圈已关闭（点击开启：等待期间显示动作流事件与进度圈）',
+      'qprog.switchedOn': '已开启等待进度圈：等待期间实时显示事件流与进度',
+      'qprog.switchedOff': '已关闭等待进度圈：恢复静态提示文案',
       'trace.offTitle': '动作追踪已关闭（点击开启：记录每次 add/quest/生长的全部动作与完整模型请求/响应体）',
       'trace.switchedOn': '已开启动作追踪：每次 add / quest / 生长请求产生一个独立动作流（按请求分组，文件存档 traces/，重启不丢；点开任一条看完整动作流）',
       'trace.switchedOff': '已关闭动作追踪',
@@ -754,6 +787,8 @@
       'q.phSearch': 'Type a natural-language query',
       'q.emptyAdd': 'Type the content first', 'q.emptySearch': 'Type a query first',
       'q.loadingAdd': 'Descending & placing…', 'q.loadingQuest': 'Descending…',
+      'q.progAdd': 'Placing · starting', 'q.progQuest': 'Searching · starting',
+      'q.progWaiting': 'Waiting for upstream… ({s}s)',
       'q.importing': 'Importing {done}/{total} · chunk {i}/{n}',
       'q.importGrow': 'New branch "{name}" grown under {parent} — doc adopted',
       'q.importGrew': 'Import finished: {n} new branches grown',
@@ -831,6 +866,10 @@
       'growth.switchedOff': 'Self-growth disabled',
       'growth.switchFail': 'Growth setting failed',
       'trace.onTitle': 'Action tracing ON (click to turn off)',
+      'qprog.onTitle': 'Wait-progress ring ON: live action-stream events and progress ring while placing/searching (click to turn off)',
+      'qprog.offTitle': 'Wait-progress ring OFF (click to enable: live events and progress ring while waiting)',
+      'qprog.switchedOn': 'Wait-progress ring enabled: live events and progress while waiting',
+      'qprog.switchedOff': 'Wait-progress ring disabled: back to the static hint text',
       'trace.offTitle': 'Action tracing OFF (click to enable: every add/quest/growth action with full model request/response bodies)',
       'trace.switchedOn': 'Action tracing enabled: each add / quest / growth request produces its own grouped action flow (archived to traces/, survives restart; open one to trace the full flow)',
       'trace.switchedOff': 'Action tracing disabled',
@@ -1215,7 +1254,7 @@
       badge.title = T('badge.docCount');
       row.appendChild(badge);
     }
-    if (node.subject) {   // 行右侧画像文字：从 /subjects 缓存取（树 payload 不携带画像正文），点击展开/收起
+    if (node.subject && depth === 1) {   // 行右侧画像文字：只第一层主语分区节点显示（深层判据只留紫 chip），点击展开/收起
       const sm = subjectOf(node.subject);
       if (sm && sm.profile) {
         const prof = document.createElement('span');
@@ -1890,6 +1929,8 @@
     }
     el.innerHTML = '<div style="color:#8b95a5;font-size:11.5px;padding:2px 0 8px">共 ' + subjectsCache.length
       + ' 个主语 · 承载节点可点击跳转 · 画像直接编辑保存 · 别名回车登记 / ✕ 移除（正名不可移除）</div>'
+      + '<div style="padding:0 0 10px"><button class="subj-zone">重组第一层分区</button>'
+      + '<span style="color:#8b95a5;font-size:11px;margin-left:8px">第一层重组为：有主语分区（subject 指针路由）+ 无主语节点；幂等可反复执行</span></div>'
       + subjectsCache.map((s, i) => {
         const aliasChips = (s.aliases || []).map(a =>
           '<span class="chip">' + esc(a.text) + ' <i>(' + a.count + ')</i>'
@@ -1949,6 +1990,16 @@
       } catch (e) { toast(e.message, true); }
     });
     el.querySelectorAll('.subj-node').forEach(a => a.onclick = () => selectNode(a.dataset.n));   // selectNode 内部已 showTab('detail')
+    const zb = el.querySelector('.subj-zone');
+    if (zb) zb.onclick = async () => {
+      if (!confirm('把第一层重组为分区层？有主语节点收入对应分区，其余收入无主语节点（幂等操作，可反复执行）')) return;
+      try {
+        const d = await apiSend(T0() + '/subject-restructure', 'POST', {});
+        const zones = (d.zones || []).map(z => z.name + '(' + z.children + ')').join('、');
+        toast('已重组为分区层：' + (zones || '（空）'));
+        await openTable(state.tid);   // 整表重开：树视图/主语表/矩阵一次性刷新
+      } catch (e) { toast(e.message, true); }
+    };
   }
 
   // ── 模型选择栏（全局后端/模型，对所有表生效）───────────────────
@@ -2101,11 +2152,42 @@
     'act.rollback': '↩️', 'act.lift': '⬆️', 'act.sink': '⬇️'
   };
 
+  // 事件简称（进度圈文字用）：act/llm 全前缀映射（服务端全量类型清单清点，未知类型回显原 type）
+  const TRACE_SHORT = {
+    'llm.decision': '批量判定', 'llm.docfilter': 'doc 过滤', 'llm.gen': '判据生成',
+    'act.add': '落位', 'act.quest': '检索', 'act.rejudge': '存量重判',
+    'act.dim-check': '维度验收', 'act.grow-h': '横向生长', 'act.grow-v': '纵向生长',
+    'act.reduce': '层满降维', 'act.rollback': '回滚', 'act.lift': '升维上提', 'act.sink': '降维下沉',
+    'act.clear': '表清空', 'act.matrix': '矩阵打分', 'act.matrix-skip': '矩阵跳过',
+    'act.quest-subjects': '主语探测', 'act.quest-zones': '分区下探', 'act.quest-parallel': '分区并行',
+    'act.subject-pre': '主语前置', 'act.subject-node': '主语登记', 'act.subject-alias': '主语别名',
+    'act.subject-assign': '主语承接', 'act.subject-edit': '主语编辑', 'act.subject-zone': '主语归位',
+    'act.subject-profile': '画像生成', 'act.subject-sim': '相似度扫描',
+    'act.subject-merge': '主语融合', 'act.subject-restructure': '分区重组', 'act.catscope': '类目收编'
+  };
+
   function paintTraceToggle() {
     const tg = $('#traceToggle');
     tg.classList.toggle('growth-on', state.trace.enabled);
     tg.title = T(state.trace.enabled ? 'trace.onTitle' : 'trace.offTitle');
   }
+
+  // ── 等待进度圈开关（头栏 ⏳）：开=落位/检索等待期间轮询动作流显示进度圈与事件；关=恢复静态提示文案。
+  //  纯前端行为，状态存 localStorage 记忆（sq-qprog），默认开 ──
+  let qProgEnabled = true;
+  try { qProgEnabled = localStorage.getItem('sq-qprog') !== 'off'; } catch (e) { /* 隐私模式无 localStorage：保持默认开 */ }
+  function paintQProgToggle() {
+    const tg = $('#qprogToggle');
+    tg.classList.toggle('growth-on', qProgEnabled);
+    tg.title = T(qProgEnabled ? 'qprog.onTitle' : 'qprog.offTitle');
+  }
+  $('#qprogToggle').onclick = () => {
+    qProgEnabled = !qProgEnabled;
+    try { localStorage.setItem('sq-qprog', qProgEnabled ? 'on' : 'off'); } catch (e) { /* 同上：内存态 */ }
+    paintQProgToggle();
+    toast(T(qProgEnabled ? 'qprog.switchedOn' : 'qprog.switchedOff'));
+  };
+  paintQProgToggle();
 
   async function loadTrace() {
     $('#traceToggle').style.display = '';
@@ -2502,11 +2584,123 @@
     b.onclick = () => setAddSub(b.dataset.sub);
   }
 
+  // ── 等待进度圈：add/quest 等待期间轮询本表动作流增量（?since=游标），每条新事件在列表逐行追加
+  //  （序号+简称+一句话概括，依次全部可见，限高滚动跟随最新）+ 圆环按事件条数平滑推进；
+  //  无事件时按时间保底慢推；响应到达跳 100% 停留一瞬再渲染结果——
+  //  事件流是开放集合（总步数未知），百分比是推进感仿真而非精确分步 ──
+  const RING_LEN = 97.4;   // 圆环周长（r=15.5）
+  let qProg = null;        // {cursor, pct, timer, el, evCount, lastEvAt}
+
+  function qProgressStart(out, label) {
+    qProgressStop();
+    out.innerHTML = '<div class="q-progress">'
+      + '<div class="q-head">'
+      + '<svg class="q-ring" viewBox="0 0 36 36"><circle class="q-ring-bg" cx="18" cy="18" r="15.5"/>'
+      + '<circle class="q-ring-fg" cx="18" cy="18" r="15.5"/></svg>'
+      + '<span class="q-ring-pct">0%</span>'
+      + '<span class="q-ring-text">' + esc(label) + '</span>'
+      + '</div>'
+      + '<div class="q-evlist"></div></div>';
+    qProg = { cursor: Number.MAX_SAFE_INTEGER, pct: 0, timer: null,
+      el: out.querySelector('.q-progress'), evCount: 0, lastEvAt: Date.now() };
+    qProg.timer = setTimeout(qProgressPoll, 400);
+  }
+
+  async function qProgressPoll() {
+    if (!qProg) return;
+    try {
+      const d = await api(T0() + '/trace?since=' + qProg.cursor);
+      if (qProg) {
+        for (const ev of (d.events || [])) {
+          qProg.evCount++;
+          qProgressPaint(ev);   // 每条事件推进一步、追加一行并换头部文字
+        }
+        if (qProg.cursor === Number.MAX_SAFE_INTEGER) {
+          qProg.cursor = d.maxSeq;   // 首轮拿基线游标（主请求此后产生的增量事件 seq 必大于它）
+        } else if (d.maxSeq > qProg.cursor) {
+          qProg.cursor = d.maxSeq;   // 游标跳全局 seq，本表新事件 seq 必更大不漏
+        } else if (!(d.events || []).length) {
+          qProgressWait(Date.now() - qProg.lastEvAt);   // 无新事件：静默超阈值亮呼吸提示（区分「在等」与「假死」）
+          qProg.pct = Math.min(95, qProg.pct + (95 - qProg.pct) * 0.05);   // 时间保底慢推
+          qProgressPaint(null);
+        }
+      }
+    } catch (e) { /* 轮询失败静默，下一轮再试 */ }
+    if (qProg) qProg.timer = setTimeout(qProgressPoll, 600);
+  }
+
+  // 静默等待提示：当前这一跳超 8s 无新事件（正常判定 1~3s，超时多半在等上游大判定，如实测 10~20s 的批量判定）——
+  // 圆环呼吸脉动 + 头部文字亮出已等秒数；新事件到达即恢复正常显示
+  const Q_SILENT_MS = 8000;
+  function qProgressWait(ms) {
+    if (!qProg || !qProg.el || ms <= Q_SILENT_MS) return;
+    const fg = qProg.el.querySelector('.q-ring-fg');
+    if (fg) fg.classList.add('breathing');
+    const txt = qProg.el.querySelector('.q-ring-text');
+    if (txt) txt.textContent = T('q.progWaiting').replace('{s}', Math.floor(ms / 1000));
+  }
+
+  function qProgressPaint(ev) {
+    if (!qProg || !qProg.el) return;
+    if (ev) qProg.pct = Math.min(95, 95 * (1 - Math.exp(-qProg.evCount / 6)));   // 事件数驱动平滑渐近：1条≈15% 3条≈37% 8条≈70% 20条≈92%
+    const fg = qProg.el.querySelector('.q-ring-fg');
+    if (fg) {
+      fg.style.strokeDashoffset = (RING_LEN * (1 - qProg.pct / 100)).toFixed(1);
+      if (ev) { qProg.lastEvAt = Date.now(); fg.classList.remove('breathing'); }   // 新事件：刷新静默起点、停呼吸
+    }
+    const pctEl = qProg.el.querySelector('.q-ring-pct');
+    if (pctEl) pctEl.textContent = Math.round(qProg.pct) + '%';
+    if (ev) {
+      const icon = TRACE_ICONS[ev.type] || '•';
+      const short = TRACE_SHORT[ev.type] || ev.type;
+      let title = String(ev.title || '');
+      if (title.length > 60) title = title.slice(0, 60) + '…';
+      const line = icon + ' ' + short + ' · ' + title;
+      const list = qProg.el.querySelector('.q-evlist');
+      if (list) {
+        const prev = list.lastElementChild;
+        if (prev) prev.classList.remove('now');   // 高亮让位给最新行，旧行依次保留
+        const row = document.createElement('div');
+        row.className = 'q-ev now';
+        row.innerHTML = '<span class="q-ev-n">' + qProg.evCount + '</span>' + esc(line);
+        list.appendChild(row);
+        list.scrollTop = list.scrollHeight;   // 跟随最新事件
+        list.classList.toggle('overflow', list.scrollHeight > list.clientHeight + 2);   // 溢出才开顶部渐隐
+      }
+      const txt = qProg.el.querySelector('.q-ring-text');
+      if (txt) txt.textContent = line;
+    }
+  }
+
+  // 响应到达：圆环跳 100%，短暂停留让用户看见满圈再渲染结果（停留短：不拖慢请求收尾）
+  function qProgressFinish() {
+    return new Promise(res => {
+      if (!qProg) { res(); return; }
+      clearTimeout(qProg.timer); qProg.timer = null;
+      qProg.pct = 100;
+      const fg = qProg.el && qProg.el.querySelector('.q-ring-fg');
+      if (fg) fg.classList.remove('breathing');   // 满圈收尾停呼吸
+      qProgressPaint(null);
+      const p = qProg;
+      setTimeout(() => { if (qProg === p) qProg = null; res(); }, 300);
+    });
+  }
+
+  function qProgressStop() {
+    if (!qProg) return;
+    clearTimeout(qProg.timer); qProg.timer = null;
+    qProg = null;
+  }
+
   async function runConsole() {
     const text = $('#q-input').value.trim();
     if (!text) { toast(T(consoleMode === 'add' ? 'q.emptyAdd' : 'q.emptySearch'), true); return; }
     const out = $('#q-out');
-    out.innerHTML = '<div class="loading">' + esc(T(consoleMode === 'add' ? 'q.loadingAdd' : 'q.loadingQuest')) + '</div>';
+    if (qProgEnabled) {
+      qProgressStart(out, T(consoleMode === 'add' ? 'q.progAdd' : 'q.progQuest'));
+    } else {
+      out.innerHTML = '<div class="loading">' + esc(T(consoleMode === 'add' ? 'q.loadingAdd' : 'q.loadingQuest')) + '</div>';
+    }
     try {
       if (consoleMode === 'add') {
         let docs;
@@ -2522,9 +2716,11 @@
         // 批量大条数分片导入：每片 CHUNK 条顺序提交，进度条实时推进、生长事件当场挂出
         const CHUNK = 5;
         if (addSub === 'batch' && docs.length > CHUNK) {
+          qProgressStop();   // 分片路径有自己的总进度条，停掉单次进度圈防轮询空转
           await importChunked(docs, CHUNK, out);
         } else {
           const d = await apiSend(T0() + '/addBatch', 'POST', { docs });
+          await qProgressFinish();
           if (docs.length === 1 && !(d.failed || []).length) renderAdd(d);
           else renderAddBatch(d);
         }
@@ -2532,6 +2728,7 @@
         await runQuest(text);
       }
     } catch (e) {
+      qProgressStop();
       out.innerHTML = '<div class="error">' + esc(e) + '</div>';
     }
   }
@@ -2550,6 +2747,7 @@
         d = await apiSend(T0() + '/quest', 'POST', { query: text, confirm: true });
       }
     }
+    await qProgressFinish();
     renderQuest(d);
   }
 

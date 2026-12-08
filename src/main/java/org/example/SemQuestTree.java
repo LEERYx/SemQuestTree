@@ -49,6 +49,9 @@ public final class SemQuestTree {
     /** 兜底叶后缀：节点 PRICE 的兜底叶名为 PRICE_OTHER。 */
     public static final String OTHER_SUFFIX = "_OTHER";
 
+    /** 分区层无主语容器节点名（路由层节点：无判据不参与判定，无主语内容落其下；落位懒创建/重组建齐）。 */
+    public static final String NO_SUBJECT_NODE = "无主语节点";
+
     /** 判定任务侧别：取 add（落位/回填）还是 search（检索）那套提示词模板。 */
     public enum Task { ADD, SEARCH }
 
@@ -110,6 +113,9 @@ public final class SemQuestTree {
         /** 主语同一对象判定题模板（{profileA}/{profileB}=两画像；prompt.subject.sim 文件内容；null=禁用融合扫描）。
          *  两个画像是否描述同一对象（偏置宁可 no）。 */
         public final String subjectSimTemplate;
+        /** quest 主语探测题模板（{subject}=正名、{aliases}=别名前5、{profile}=画像或字面、{query}=检索句；
+         *  prompt.quest.subjects 文件内容；null=quest 主语探测环节禁用，分区检索只跑无主语节点）。 */
+        public final String questSubjectsTemplate;
 
         /** 父⊇子包含验收题模板（{parentAdd}=父判据、{criterion}=子判据；prompt.dim.reduce.contain 文件内容；
          * null=禁用降维验收）。 */
@@ -141,7 +147,8 @@ public final class SemQuestTree {
                        String docFilterCriterion, String dimTemplate, String catScopeCriterion,
                        String reduceContainTemplate, String dimPairTemplate,
                        String subjectPreCriterion, String subjectCriterion,
-                       String subjectProfileTemplate, String subjectSimTemplate) {
+                       String subjectProfileTemplate, String subjectSimTemplate,
+                       String questSubjectsTemplate) {
             this.noulSearchCriterion = req(noulSearchCriterion, "prompt.noul.search.criterion");
             this.noulAddCriterion = req(noulAddCriterion, "prompt.noul.add.criterion");
             this.noulSearchQuery = req(noulSearchQuery, "prompt.noul.search.query");
@@ -168,6 +175,8 @@ public final class SemQuestTree {
                     ? null : subjectProfileTemplate.trim();
             this.subjectSimTemplate = subjectSimTemplate == null || subjectSimTemplate.trim().isEmpty()
                     ? null : subjectSimTemplate.trim();
+            this.questSubjectsTemplate = questSubjectsTemplate == null || questSubjectsTemplate.trim().isEmpty()
+                    ? null : questSubjectsTemplate.trim();
             this.dimTemplate = req(dimTemplate, "growth.dim.question");
         }
 
@@ -190,6 +199,16 @@ public final class SemQuestTree {
                     .replace("{aliases}", aliases == null ? "" : aliases)
                     .replace("{profile}", profile == null ? "" : profile)
                     .replace("{content}", content == null ? "" : content);
+        }
+
+        /** quest 主语探测题（{subject}=正名、{aliases}=别名前5、{profile}=画像或字面、{query}=检索句）；
+         *  模板未配置时调用方不应发起探测。 */
+        public String questSubjects(String subject, String aliases, String profile, String query) {
+            return questSubjectsTemplate
+                    .replace("{subject}", subject == null ? "" : subject)
+                    .replace("{aliases}", aliases == null ? "" : aliases)
+                    .replace("{profile}", profile == null ? "" : profile)
+                    .replace("{query}", query == null ? "" : query);
         }
 
         /** 主语画像增量抽取（{profile}=当前画像、{docs}=增量 doc 正文清单）；生成任务，模板未配置时调用方不应发起。 */
@@ -346,6 +365,8 @@ public final class SemQuestTree {
                         : subjectProfileTemplate.equals(p.subjectProfileTemplate))
                     && (subjectSimTemplate == null ? p.subjectSimTemplate == null
                         : subjectSimTemplate.equals(p.subjectSimTemplate))
+                    && (questSubjectsTemplate == null ? p.questSubjectsTemplate == null
+                        : questSubjectsTemplate.equals(p.questSubjectsTemplate))
                     && dimTemplate.equals(p.dimTemplate)
                     && (reduceContainTemplate == null ? p.reduceContainTemplate == null
                         : reduceContainTemplate.equals(p.reduceContainTemplate));
@@ -560,6 +581,8 @@ public final class SemQuestTree {
     private volatile double subjectSimGate = 0.85;
     /** 纵向生长水位：主语节点 doc 存量超限拆判据节点（§7）。 */
     private volatile int subjectMaxDocs = 64;
+    /** quest 主语探测采纳线（quest.subjectGate；独立于 subject.gate——quest 是「可能有关系」的宽语义）。 */
+    private volatile double questSubjectGate = 0.6;
 
     private int requests = 0;
     private long totalIn = 0, totalOut = 0, totalLatency = 0;
@@ -703,8 +726,18 @@ public final class SemQuestTree {
 
     // ── add：内容下行落位 ───────────────────────────────────────────
 
-    /** 把一条正文按预制分支分类到叶。noul：无真实子过门落兜底；choice：单选下行，选中兜底项或低于采纳线落兜底。 */
+    /** 把一条正文按预制分支分类到叶（旧签名兼容：分区表树内自做主语归属判定，其余同新签名）。 */
     public AddReport add(String docId, String content) throws IOException {
+        return add(docId, content, zoned() && subjectOn ? assignSubjects(content) : null);
+    }
+
+    /**
+     * 把一条正文按预制分支分类到叶。noul：无真实子过门落兜底；choice：单选下行，选中兜底项或低于采纳线落兜底。
+     * 分区路由（主语系统开且第一层已重组为分区层）：主语判定命中 → 各命中主语分区节点下探（分区不存在
+     * 懒创建）；无主语/未命中 → 无主语节点（懒创建）；判定缺席（编排层未传）时树内补判（轨迹并入本报告）。
+     * 非分区表走原判据下行（从 ROOT 起，第一层判据节点参与判定）。
+     */
+    public AddReport add(String docId, String content, SubjectAssign subj) throws IOException {
         bustQuestCache();   // 落位变了，查询缓存全部作废
         Doc prev = docIndex.get(docId);   // 同 id 重复 add：先摘旧指针再落位（控制台可反复改写同一条）
         if (prev != null) {
@@ -717,6 +750,17 @@ public final class SemQuestTree {
         AddReport rep = new AddReport(docId);
         if (choiceMode) {
             descendAddChoice(root, content, doc, rep, ruleAdd);
+        } else if (subjectOn && zoned()) {
+            if (subj == null) subj = assignSubjects(content);
+            if (subj != null) rep.steps.addAll(subj.steps);
+            boolean placed = false;
+            if (subj != null && subj.hasSubject) {
+                for (String hit : subj.hits) {
+                    descendAdd(zoneNodeOf(hit, true), content, doc, rep, ruleAdd);   // 分区不存在懒创建
+                    placed = true;
+                }
+            }
+            if (!placed) descendAdd(noSubjectZone(true), content, doc, rep, ruleAdd);
         } else {
             descendAdd(root, content, doc, rep, ruleAdd);
         }
@@ -739,6 +783,13 @@ public final class SemQuestTree {
 
     private void descendAdd(SemNode node, String content, Doc doc, AddReport rep, String rule) throws IOException {
         if (node.isLeaf()) {
+            if (isZoneNode(node)) {   // 分区容器叶（无判据枝）：内容落其下其他叶——与落位兜底语义一致，
+                SemNode other = otherLeaf(node);   // growOnFallback「全为兜底叶」即触发在分区下长判据枝
+                other.docs.add(doc);
+                doc.leaves.add(other.name);
+                rep.leaves.add(other.name);
+                return;
+            }
             node.docs.add(doc);
             doc.leaves.add(node.name);
             rep.leaves.add(node.name);
@@ -909,9 +960,13 @@ public final class SemQuestTree {
         if (choiceMode) {
             // choice 检索同样先包查询角色框架（与 noul 共用 questQuery 模板）：缓存键/报告/节点直取均保持原始查询
             descendQuestChoice(root, ps.questQuery(query), matched, rep, ruleSearch, 1.0d);
+        } else if (subjectOn && zoned()) {
+            // 分区检索三段式（见 questZoned）：探测题未配置/主语表空时只跑无主语节点——
+            // 分区节点无判据不可参与全树判据下行，绝不回退 descendQuest(root,…)
+            questZoned(query, ps.questQuery(query), matched, rep);
         } else {
             // 检索请求先包角色框架再下发：给判据检索框架里的「该查询」提供指代 源（缓存键/报告/节点直取均保持原始查询）
-            descendQuest(root, ps.questQuery(query), matched, rep, rep.steps, ruleSearch);
+            descendQuest(root, ps.questQuery(query), query, matched, rep, rep.steps, ruleSearch);
         }
 
         LinkedHashMap<Doc, LinkedHashSet<String>> via = new LinkedHashMap<Doc, LinkedHashSet<String>>();
@@ -1409,10 +1464,11 @@ public final class SemQuestTree {
         descendQuestChoice(pick.node, query, matched, rep, effRule, pathProb * pick.prob);
     }
 
-    private void descendQuest(SemNode node, String query, LinkedHashSet<SemNode> matched,
+    private void descendQuest(SemNode node, String query, String rawQuery, LinkedHashSet<SemNode> matched,
                               QuestReport rep, List<Step> steps, String rule) throws IOException {
         if (node.isLeaf()) {
-            matched.add(node);
+            // 分区容器叶：落位内容在其下其他叶——分区下探零子树时直出兜底叶（含落位正文），空分区零结果
+            matched.add(isZoneNode(node) && node.otherLeaf != null ? node.otherLeaf : node);
             return;
         }
         final Prompts ps = promptsOrThrow();
@@ -1429,7 +1485,9 @@ public final class SemQuestTree {
             qs.put(c.name, new NoulSpec(null, ps.criterion(Task.SEARCH, withSubject(c.subject, c.add), c.name),
                     c.add, ps.noulNoHan, ps.noulNoLatin));
             if (catProbe) {
-                qs.put(CAT_PREFIX + c.name, new NoulSpec(c.name, ps.catScopeCriterion(query, withSubject(c.subject, c.add)),
+                // cat 题面 {query} 用裸检索句（rawQuery）：分区下探的 query 带主语画像前缀，嵌进每道 cat 题
+                // 会把画像全文 × 分支数重复计费（34 题请求 in 2万+ tok 的主因）；画像上下文只服务 quest 关系题
+                qs.put(CAT_PREFIX + c.name, new NoulSpec(c.name, ps.catScopeCriterion(rawQuery, withSubject(c.subject, c.add)),
                         c.add, ps.noulNoHan, ps.noulNoLatin));
             }
         }
@@ -1455,7 +1513,7 @@ public final class SemQuestTree {
                 }
                 Map<String, Object> d = new LinkedHashMap<String, Object>();
                 d.put("node", names.toString());
-                d.put("query", clip(query));
+                d.put("query", clip(rawQuery));
                 d.put("gate", Double.valueOf(questCatGate));
                 d.put("docs", Integer.valueOf(n));
                 Trace.record(traceTag, "act.catscope", "类目意图命中 @ " + names
@@ -1471,7 +1529,7 @@ public final class SemQuestTree {
         if (hits.isEmpty()) {
             matched.add(node.otherLeaf);   // 与落位镜像：本层无真实判据过门 → 命中该层兜底叶（add 同条件落位）
         } else if (hits.size() == 1) {
-            descendQuest(hits.get(0), query, matched, rep, steps, effRule);   // 单命中零开销串行
+            descendQuest(hits.get(0), query, rawQuery, matched, rep, steps, effRule);   // 单命中零开销串行
         } else {
             // 同层多命中并发下探（递归扇出：每分支一线程，下层多命中再各自扇出）；Trace 会话归属靠
             // InheritableThreadLocal 随线程构造链式继承，工作线程里 record 的判定事件仍进当前会话。
@@ -1492,7 +1550,7 @@ public final class SemQuestTree {
                 FutureTask<Void> ft = new FutureTask<Void>(new Callable<Void>() {
                     public Void call() throws IOException {
                         long b0 = System.currentTimeMillis();
-                        descendQuest(c, query, part, rep, sp, effRule);
+                        descendQuest(c, query, rawQuery, part, rep, sp, effRule);
                         branchMs[idx] = System.currentTimeMillis() - b0;   // 各槽位独立写无竞争；get() 后可见
                         return null;
                     }
@@ -1536,6 +1594,113 @@ public final class SemQuestTree {
     }
 
     // ── 查询缓存（LFU）：按命中次数排序淘汰 ────────────────────────
+
+    /**
+     * 分区检索三段式（主语分区层，见 DESIGN-subject-node 分区节）：①主语探测——主语表每节点
+     * 一道探测题（quest-subjects 模板，选项=全部主语名；题面已拼检索句，请求级 content 传 null），
+     * P ≥ questSubjectGate 为命中；②命中主语各分区节点（不懒建，缺失跳过）并行下探，下探题面
+     * 拼公共信息「主语：名 + 主语画像」+ 检索句；③无主语节点存在则原句下探一次全查。
+     * 探测题未配置/主语表空只跑无主语节点；分区节点无判据不可参与判据下行，绝不回退 descendQuest(root,…)。
+     */
+    private void questZoned(String query, String queryText, LinkedHashSet<SemNode> matched,
+                            QuestReport rep) throws IOException {
+        final Prompts ps = promptsOrThrow();
+        Map<String, Double> probs = new LinkedHashMap<String, Double>();
+        if (ps.questSubjectsTemplate != null && !subjectIndex.isEmpty()) {
+            LinkedHashMap<String, NoulSpec> qs = new LinkedHashMap<String, NoulSpec>();
+            for (SubjectNode s : subjectIndex.values()) {
+                String prof = s.profile == null || s.profile.trim().isEmpty() ? subjectLiteralOf(s) : s.profile;
+                qs.put(s.name, new NoulSpec(null, ps.questSubjects(s.name, subjectAliasTop5(s), prof, queryText),
+                        prof, ps.noulNoHan, ps.noulNoLatin));
+            }
+            NoulReply r = ask("quest-subjects", "SUBJECTS", null, null, qs, rep.steps);
+            for (String name : qs.keySet()) {
+                Double p = r.probs.get(name);
+                if (p != null) probs.put(name, p);
+            }
+        }
+        List<String> hits = new ArrayList<String>();
+        for (Map.Entry<String, Double> e : probs.entrySet()) {
+            if (e.getValue().doubleValue() >= questSubjectGate) hits.add(e.getKey());
+        }
+        Map<String, Object> td = new LinkedHashMap<String, Object>();
+        td.put("query", clip(query));
+        td.put("gate", Double.valueOf(questSubjectGate));
+        td.put("probs", probs);
+        td.put("hits", hits);
+        Trace.record(traceTag, "act.quest-subjects", "quest 主语探测 · 命中 " + hits
+                + "（门控 " + questSubjectGate + "）", td, null, null, 0, 0, 0);
+        // 下探清单：命中主语分区拼「主语名 + 主语画像」公共信息（画像缺失只写主语行）；无主语节点用原检索句
+        List<SemNode> zones = new ArrayList<SemNode>();
+        List<String> queries = new ArrayList<String>();
+        for (String h : hits) {
+            SemNode z = zoneNodeOf(h, false);
+            if (z == null) continue;   // 分区缺失跳过（add 侧才懒创建；quest 不静默长结构）
+            zones.add(z);
+            SubjectNode s = subjectIndex.get(h);
+            String prof = s != null && s.profile != null && !s.profile.trim().isEmpty() ? s.profile : null;
+            queries.add("主语：" + h + (prof == null ? "" : "\n主语画像：" + prof) + "\n\n" + queryText);
+        }
+        SemNode noZone = noSubjectZone(false);
+        if (noZone != null) { zones.add(noZone); queries.add(queryText); }
+        if (zones.isEmpty()) return;
+        // 分区并行下探：每分区一线程，独立收集 matched/steps，join 后按分区顺序合并（与 descendQuest 并发语义一致）
+        long par0 = System.currentTimeMillis();
+        final long[] branchMs = new long[zones.size()];
+        List<LinkedHashSet<SemNode>> parts = new ArrayList<LinkedHashSet<SemNode>>();
+        List<List<Step>> stepParts = new ArrayList<List<Step>>();
+        List<FutureTask<Void>> fts = new ArrayList<FutureTask<Void>>();
+        for (int i = 0; i < zones.size(); i++) {
+            final SemNode z = zones.get(i);
+            final int idx = i;
+            final String q = queries.get(i);
+            final LinkedHashSet<SemNode> part = new LinkedHashSet<SemNode>();
+            final List<Step> sp = new ArrayList<Step>();
+            parts.add(part);
+            stepParts.add(sp);
+            FutureTask<Void> ft = new FutureTask<Void>(new Callable<Void>() {
+                public Void call() throws IOException {
+                    long b0 = System.currentTimeMillis();
+                    descendQuest(z, q, query, part, rep, sp, ruleSearch);
+                    branchMs[idx] = System.currentTimeMillis() - b0;   // 各槽位独立写无竞争；get() 后可见
+                    return null;
+                }
+            });
+            fts.add(ft);
+            Thread th = new Thread(ft, "quest-zone-" + z.name);
+            th.setDaemon(true);
+            th.start();
+        }
+        IOException err = null;
+        for (FutureTask<Void> ft : fts) {
+            try {
+                ft.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                if (err == null) err = new IOException("分区下探中断", e);
+            } catch (ExecutionException e) {
+                if (err == null) err = e.getCause() instanceof IOException
+                        ? (IOException) e.getCause() : new IOException(e.getCause());
+            }
+        }
+        long parallelMs = System.currentTimeMillis() - par0, serialMs = 0;
+        StringBuilder branchLine = new StringBuilder();
+        for (int i = 0; i < zones.size(); i++) {
+            matched.addAll(parts.get(i));   // 按分区顺序合并（保序）
+            rep.steps.addAll(stepParts.get(i));
+            serialMs += branchMs[i];
+            branchLine.append(i > 0 ? " · " : "").append(zones.get(i).name).append(' ').append(branchMs[i]).append("ms");
+        }
+        if (err != null) throw err;   // 分支异常冒泡（其余分支已 join 完）
+        long savedMs = Math.max(0, serialMs - parallelMs);
+        Map<String, Object> pd = new LinkedHashMap<String, Object>();
+        pd.put("branches", branchLine.toString());
+        pd.put("serialMs", Long.valueOf(serialMs));
+        pd.put("parallelMs", Long.valueOf(parallelMs));
+        pd.put("savedMs", Long.valueOf(savedMs));
+        Trace.record(traceTag, "act.quest-zones", "分区并行下探 " + zones.size() + " 分支 · "
+                + serialMs + "ms→" + parallelMs + "ms（省 " + savedMs + "ms）", pd, null, null, 0, 0, 0);
+    }
 
     /** 缓存未命中后的慢路结果入池；超容量按「命中次数最少优先、同次数最久未用优先」淘汰。 */
     private void cachePut(String query, QuestReport rep) {
@@ -1737,12 +1902,13 @@ public final class SemQuestTree {
         return ++docSeq;
     }
 
-    /** 主语判据拼装（§2.2）：subject 非 null 时判据为「主语：S 判据 A」字段式——判据文本本身不带主语
-     *  （add 存纯语义描述句），主语由节点 subject 指针承载、判定组装时动态拼入；subject=null 原样返回
-     *  （过渡兼容：旧判据含「关于〈主体〉…」句式文本）。所有用到判据组装判定题面的位置统一走此函数。 */
+    /** 主语判据拼装（§2.2）：subject 非 null 时判据为多行字段式「主语：S⏎判据 A」——主语行与判据行分行
+     *  呈现（单行拼接时「节点判据:主语：… 判据 …」嵌套难读），判据文本本身不带主语（add 存纯语义描述句），
+     *  主语由节点 subject 指针承载、判定组装时动态拼入；subject=null 原样返回（过渡兼容：旧判据含
+     *  「关于〈主体〉…」句式文本）。所有用到判据组装判定题面的位置统一走此函数。 */
     public static String withSubject(String subject, String add) {
         if (subject == null || subject.trim().isEmpty() || add == null) return add;
-        return "主语：" + subject.trim() + " 判据 " + add;
+        return "主语：" + subject.trim() + "\n判据 " + add;
     }
 
     /** 按正名取主语（null=不在表中）。 */
@@ -2053,7 +2219,11 @@ public final class SemQuestTree {
                 }
             }
         }
-        // 正名注册（承载者可能改名）
+        // 正名注册：承载者改名时旧键替换；被并成员条目本体同步移除——别名/画像/doc/节点指针/矩阵
+        // 均已并入正名，条目残留会让归属题继续对旧名出题、画像继续对旧名抽取，撞线融合反复震荡
+        for (SubjectNode s : ns) {
+            if (s != keepNode) subjectIndex.remove(s.name);
+        }
         subjectIndex.remove(keepOldName);
         keepNode.name = keep;
         subjectIndex.put(keep, keepNode);
@@ -2076,6 +2246,7 @@ public final class SemQuestTree {
         if (n == null) return;
         if (n.subject != null && olds.contains(n.subject)) {
             n.subject = keep;
+            if (n.add == null) n.name = keep;   // 分区节点名随正名走：名字即主语标识，只改指针会留下与 subject 脱节的旧名分区
             count[0]++;
         }
         for (SemNode c : n.children) renameRefs(c, olds, keep, count);
@@ -2337,6 +2508,147 @@ public final class SemQuestTree {
     /** 纵向生长水位（主语节点 doc 存量上限）。 */
     public int subjectMaxDocs() {
         return subjectMaxDocs;
+    }
+
+    /** quest 主语探测采纳线热置（quest.subjectGate；独立于 subject.gate——quest 是「可能有关系」的宽语义）。返回是否变化。 */
+    public boolean setQuestSubjectGate(double gate) {
+        double g = Math.min(1.0d, Math.max(0.0d, gate));
+        if (questSubjectGate == g) return false;
+        questSubjectGate = g;
+        return true;
+    }
+
+    /** quest 主语探测采纳线。 */
+    public double questSubjectGate() {
+        return questSubjectGate;
+    }
+
+    // ── 主语分区层（第一层重组：主语分区节点 + 无主语节点，见 DESIGN-subject-node 分区节）──
+
+    /**
+     * 是否分区节点（第一层路由节点）：add=null 不参与判定（无判据）；有主语分区 subject=主语名，
+     * 无主语节点名为 {@link #NO_SUBJECT_NODE} 且 subject=null。普通判据节点 add 非空不会误判。
+     */
+    private boolean isZoneNode(SemNode n) {
+        return n.add == null && (NO_SUBJECT_NODE.equals(n.name) ? n.subject == null : n.subject != null);
+    }
+
+    /** 节点名是否分区节点（server 降维编排过滤用：分区节点不点火不收编）。 */
+    public boolean isZoneNode(String nodeName) {
+        SemNode n = nodeName == null ? null : find(root, nodeName.trim());
+        return n != null && isZoneNode(n);
+    }
+
+    /** 第一层是否已重组为分区层：存在任一分区节点即视为已重组。 */
+    public boolean zoned() {
+        for (SemNode c : root.children) if (isZoneNode(c)) return true;
+        return false;
+    }
+
+    /**
+     * 自动分区（载入/主语热载后触发，取代手动点重组按钮）：主语开启、主语表非空、尚未分区
+     * 且第一层存在挂主语的判据节点（subject 与 add 双非空，分区节点 add=null 不算）→ 重组为分区层。
+     * 幂等：已分区/刚开主语的空表/未挂主语的表不动。返回是否实际重组（调用方据此落盘）。
+     */
+    public boolean autoZoneIfNeeded() {
+        if (!subjectOn || subjectIndex.isEmpty() || zoned()) return false;
+        for (SemNode c : root.children) {
+            if (c.subject != null && c.add != null) {
+                restructureZones();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 主语分区节点定位：create=false 只查不建（quest 下探——分区缺失跳过，不静默长结构）；
+     * create=true 懒创建（add 落位——判定落了就该有家）。分区节点 add=null、subject=主语名。
+     */
+    private SemNode zoneNodeOf(String subject, boolean create) {
+        for (SemNode c : root.children) {
+            if (c.subject != null && c.subject.equals(subject) && c.add == null) return c;
+        }
+        if (!create) return null;
+        SemNode z = new SemNode(subject, null, false, new ArrayList<SemNode>(), null, null);
+        z.subject = subject;
+        root.children.add(z);
+        System.out.println("[tree] 懒创建主语分区节点: " + subject);
+        return z;
+    }
+
+    /** 无主语节点定位（create=true 懒创建）。add=null、subject=null：未命中主语的落位与检索全查它。 */
+    private SemNode noSubjectZone(boolean create) {
+        for (SemNode c : root.children) {
+            if (NO_SUBJECT_NODE.equals(c.name) && c.subject == null && c.add == null) return c;
+        }
+        if (!create) return null;
+        SemNode z = new SemNode(NO_SUBJECT_NODE, null, false, new ArrayList<SemNode>(), null, null);
+        root.children.add(z);
+        System.out.println("[tree] 懒创建无主语节点");
+        return z;
+    }
+
+    /** 主语分区懒建（回放兼容用公开包装）：grown 记录归位后指向分区名，而分区节点是运行时结构——载入回放时按此重建。 */
+    public void ensureZone(String subject) {
+        if (subject != null && !subject.trim().isEmpty()) zoneNodeOf(subject.trim(), true);
+    }
+
+    /** 收编新枝主语归位：把判据节点从落兜 parent 摘出移入其主语分区（分区节点懒建，挂第一层）。
+     *  parent 已是目标分区或节点已在分区下时 no-op；返回实际归属分区名（null=节点/主语名非法）。 */
+    public String moveToZone(String fromParent, String nodeName, String subject) {
+        SemNode p = find(root, fromParent);
+        SemNode n = find(root, nodeName);
+        if (p == null || n == null || subject == null || subject.trim().isEmpty()) return null;
+        SemNode zone = zoneNodeOf(subject.trim(), true);
+        if (zone == p) return zone.name;   // parent 即目标分区：已归位
+        for (SemNode c : zone.children) if (c == n) return zone.name;   // 已在分区下
+        p.children.remove(n);
+        zone.children.add(n);
+        bustQuestCache();   // 结构变了，查询缓存作废
+        return zone.name;
+    }
+
+    /**
+     * 第一层重组为分区层（幂等规范化器，server 编排 subject-restructure action 与自动分区触发）：遍历原第一层快照——
+     * 挂主语的判据节点（含整棵子树）移入其主语分区（按首次出现序补建）；未挂主语的移入无主语节点（必建，
+     * 空分区也在——quest 未命中主语时全查它）；分区节点按 subject 整体归并到同主语分区——重复分区、名与
+     * subject 脱节的旧名分区（融合改名等历史遗留）在此收敛，分区名始终与主语名一致。
+     * 返回摘要 {zones:[{name,subject,children}], moved:{节点名:归属分区}, mergedZones:收敛数}。
+     */
+    public Map<String, Object> restructureZones() {
+        bustQuestCache();   // 结构大变，旧查询结果全部作废
+        List<SemNode> old = new ArrayList<SemNode>(root.children);
+        root.children.clear();
+        Map<String, Object> moved = new LinkedHashMap<String, Object>();
+        int mergedZones = 0;
+        for (SemNode n : old) {
+            SemNode home = n.subject != null ? zoneNodeOf(n.subject, true) : noSubjectZone(true);
+            if (isZoneNode(n)) {   // 分区节点：子树整体并入 home——首个出现的分区由 zoneNodeOf 新建承载（名随主语），后续重复分区在此收敛
+                home.children.addAll(n.children);
+                mergedZones++;
+                continue;
+            }
+            home.children.add(n);   // 分区若因此变内部节点，兜底叶在落位/下探时懒创建
+            moved.put(n.name, home.name);
+        }
+        noSubjectZone(true);   // 无主语节点必建
+        List<Map<String, Object>> zones = new ArrayList<Map<String, Object>>();
+        for (SemNode c : root.children) {
+            if (!isZoneNode(c)) continue;
+            Map<String, Object> z = new LinkedHashMap<String, Object>();
+            z.put("name", c.name);
+            z.put("subject", c.subject);
+            z.put("children", Integer.valueOf(c.children.size()));
+            zones.add(z);
+        }
+        System.out.println("[tree] 第一层重组为分区层: " + zones.size() + " 分区"
+                + (mergedZones > 0 ? "（收敛重复分区 " + mergedZones + " 个）" : ""));
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("zones", zones);
+        out.put("moved", moved);
+        out.put("mergedZones", Integer.valueOf(mergedZones));
+        return out;
     }
 
     /** 按 id 取 doc（编排层主语归属提交用；null=未知）。 */
@@ -2706,7 +3018,9 @@ public final class SemQuestTree {
         if (p == null) throw new IllegalArgumentException("父节点不存在: " + parent);
         String effRule = effectiveRuleOf(p);   // 父所在子树若有规则覆盖（如中文子树），重判沿用它
 
-        boolean differentiate = p.isLeaf();
+        // 叶分化判定：children 空且兜底叶无存量才是真叶——children 空但兜底挂着 doc（如无主语分区
+        // 尚无真实分支时落兜底）按内部形态重判兜底存量；误判分化会把 affected 收成空 → 无重判 → 生长必回滚
+        boolean differentiate = p.isLeaf() && (p.otherLeaf == null || p.otherLeaf.docs.isEmpty());
         List<Doc> affected = new ArrayList<Doc>(differentiate ? p.docs
                 : (p.otherLeaf != null ? p.otherLeaf.docs : new ArrayList<Doc>()));
         SemNode target = addNode(parent, name, addT.isEmpty() ? null : addT);
