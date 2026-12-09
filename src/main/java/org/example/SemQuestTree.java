@@ -1205,9 +1205,11 @@ public final class SemQuestTree {
     /**
      * 本层相关度邻居视图（viz 节点详情展示）：节点所在层内其他有判据节点——已评对按期望分降序，
      * 未评对按层序附后（score 缺省，矩阵稀疏区可见）。名字取自当前树活视图（删改残留行自动不展示）。
-     * 返回 {parent, neighbors:[{name, score?}]}；ROOT 自身/未找到节点 parent=null 邻居空。
+     * limit>0 只返回前 limit 条已评邻居（详情首屏瘦身请求体，未评不返回；前端展开再查全量），
+     * total 始终为全量条数（含未评）。返回 {parent, neighbors:[{name, score?}], total}；
+     * ROOT 自身/未找到节点 parent=null 邻居空。
      */
-    public Map<String, Object> matrixView(String name) {
+    public Map<String, Object> matrixView(String name, int limit) {
         LinkedHashMap<String, Object> out = new LinkedHashMap<String, Object>();
         List<Object> ns = new ArrayList<Object>();
         out.put("neighbors", ns);
@@ -1227,17 +1229,21 @@ public final class SemQuestTree {
         Collections.sort(scored, new Comparator<Object[]>() {
             public int compare(Object[] a, Object[] b) { return Double.compare((Double) b[1], (Double) a[1]); }
         });
-        for (Object[] s : scored) {
+        int cap = limit > 0 ? Math.min(limit, scored.size()) : scored.size();   // 首屏只取前 limit 条已评（0=全量）
+        for (int i = 0; i < cap; i++) {
             LinkedHashMap<String, Object> e = new LinkedHashMap<String, Object>();
-            e.put("name", s[0]);
-            e.put("score", s[1]);
+            e.put("name", scored.get(i)[0]);
+            e.put("score", scored.get(i)[1]);
             ns.add(e);
         }
-        for (String[] n : unscored) {
-            LinkedHashMap<String, Object> e = new LinkedHashMap<String, Object>();
-            e.put("name", n[0]);
-            ns.add(e);   // score 缺省：未评
+        if (limit <= 0) {
+            for (String[] n : unscored) {
+                LinkedHashMap<String, Object> e = new LinkedHashMap<String, Object>();
+                e.put("name", n[0]);
+                ns.add(e);   // score 缺省：未评
+            }
         }
+        out.put("total", scored.size() + unscored.size());   // 全量条数（含未评）：首屏截断时前端算「其余」
         return out;
     }
 
@@ -1479,7 +1485,7 @@ public final class SemQuestTree {
         // 任一子节点 P(包含) ≥ questCatGate → 直接收编该子节点子树全量返回（关系低也拦不住），
         // 省掉下探一层的往返时延与后续判定/docFilter；P(包含) 低但关系过门 → 正常下探，行为与现状一致。
         boolean catProbe = catScopeOn && ps.catScopeCriterion != null;
-        for (SemNode c : node.children) {   // 兕底叶不参与检索
+        for (SemNode c : node.children) {   // 兜底叶不参与检索
             // search 判据 = searchCriterion 模板包裹属性解释（卑微姿态：沾边即 算）；no 判据对裸属性解释现场推导；
             // 题面判据动态拼主语（withSubject，§2.2），no 种子保持裸属性解释
             qs.put(c.name, new NoulSpec(null, ps.criterion(Task.SEARCH, withSubject(c.subject, c.add), c.name),
@@ -1878,6 +1884,7 @@ public final class SemQuestTree {
     /** 为所有内部节点预创建兜底叶（持久化载入后 find 可达；幂等）。 */
     public void ensureOtherLeaves() {
         ensureOthers(root);
+        reorderRootZones();   // 旧表快照根层顺序可能不规范（无主语节点夹在主语分区中间）：载入后统一归位
     }
 
     /** 落位正文快照（持久化用）：[{id, content, seq, subjects?, leaves}]。 */
@@ -2356,6 +2363,18 @@ public final class SemQuestTree {
         return n == null ? null : n.subject;
     }
 
+    /** 落位叶所属主语：沿根到该叶路径上溯第一个分区节点的 subject（分区名=主语正名）；
+     *  兜底叶经 otherLeaf 分支可达；无分区归属（未分区结构/无主语子树/空树根叶）返回 null。 */
+    public String leafSubjectOf(String leafName) {
+        List<String> path = new ArrayList<String>();
+        if (!findPath(root, leafName, path)) return null;
+        for (String p : path) {
+            SemNode n = find(root, p);
+            if (n != null && n.subject != null) return n.subject;
+        }
+        return null;
+    }
+
     /** 字面主语登记逆向（§8.2 #1/#2）：延伸链验收回滚（undoGrow 拆判据节点）时撤销本次登记——
      *  新建主语整节点删除；归入主语的字面条目 count--（减至 0 整条移除）。 */
     public void detachSubject(SubjectAttach a) {
@@ -2561,6 +2580,20 @@ public final class SemQuestTree {
         return false;
     }
 
+    /** 根层分区排序：主语分区在前（保持原相对顺序），「无主语节点」垫底——root 兜底叶渲染在 children 之后，天然最底。 */
+    private void reorderRootZones() {
+        List<SemNode> zones = new ArrayList<SemNode>();
+        List<SemNode> noSubj = new ArrayList<SemNode>();
+        for (SemNode c : root.children) {
+            if (isZoneNode(c) && c.subject == null) noSubj.add(c);
+            else zones.add(c);
+        }
+        if (noSubj.isEmpty()) return;   // 已是目标顺序，免清空重建
+        root.children.clear();
+        root.children.addAll(zones);
+        root.children.addAll(noSubj);
+    }
+
     /**
      * 主语分区节点定位：create=false 只查不建（quest 下探——分区缺失跳过，不静默长结构）；
      * create=true 懒创建（add 落位——判定落了就该有家）。分区节点 add=null、subject=主语名。
@@ -2573,6 +2606,7 @@ public final class SemQuestTree {
         SemNode z = new SemNode(subject, null, false, new ArrayList<SemNode>(), null, null);
         z.subject = subject;
         root.children.add(z);
+        reorderRootZones();   // 新分区归位：主语分区在前、无主语节点垫底
         System.out.println("[tree] 懒创建主语分区节点: " + subject);
         return z;
     }
@@ -2585,6 +2619,7 @@ public final class SemQuestTree {
         if (!create) return null;
         SemNode z = new SemNode(NO_SUBJECT_NODE, null, false, new ArrayList<SemNode>(), null, null);
         root.children.add(z);
+        reorderRootZones();   // 无主语节点垫到所有主语分区之后（root 兜底叶再其下）
         System.out.println("[tree] 懒创建无主语节点");
         return z;
     }
@@ -2831,18 +2866,24 @@ public final class SemQuestTree {
             m.put("subjectPending", pendingSubjectDocs(n.subject).size());
         }
         List<Object> docs = new ArrayList<Object>();
-        for (Doc d : n.docs) {
+        int docCap = Math.min(n.docs.size(), 3);   // 详情首屏只带前 3 条（大量落位时瘦身请求体），其余前端展开再查
+        for (int i = 0; i < docCap; i++) {
+            Doc d = n.docs.get(i);
             LinkedHashMap<String, Object> dm = new LinkedHashMap<String, Object>();
             dm.put("id", d.id);
             dm.put("content", d.content);
             docs.add(dm);
         }
         m.put("docs", docs);
+        m.put("docCount", n.docs.size());   // 全量条数（含未返回的）：折叠摘要与「加载更多」分页用
         if (!n.isLeaf()) {
+            List<SemNode> kids = new ArrayList<SemNode>(n.children);
+            if (n.otherLeaf != null) kids.add(n.otherLeaf);
             List<Object> children = new ArrayList<Object>();
-            for (SemNode c : n.children) children.add(shallowMap(c));
-            if (n.otherLeaf != null) children.add(shallowMap(n.otherLeaf));
+            int childCap = Math.min(kids.size(), 3);   // 详情首屏只带前 3 个子节点（子层大时瘦身请求体），其余前端展开再查
+            for (int i = 0; i < childCap; i++) children.add(shallowMap(kids.get(i)));
             m.put("children", children);
+            m.put("childrenTotal", kids.size());   // 全量子节点数（含兜底叶）：折叠摘要与「展开再查」用
             m.put("docTotal", docsUnder(n).size());
         }
         return m;

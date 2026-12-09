@@ -17,10 +17,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -71,6 +73,9 @@ import java.util.concurrent.ThreadFactory;
  *                               磁盘实时读）/ 改提示词 {updates:{k:content}}（白名单校验+tmp+move 写回
  *                               提示词文件+立即重铺：判定组重铺全部表、树级规则置换落盘，生成器组
  *                               构造时读盘即生效）
+ *   GET  /api/archives        → 存档清单 [{id,name,time,tables}]（时间倒序，坏文件跳过）
+ *   POST /api/archives        → 全表存档 {name}：全部表按 persistTable 同款全量结构打包至 archives/&lt;id&gt;.json
+ *   POST /api/archives/restore → 读档 {id}：存档内每表零模型回放重建替换现表，存档外的表连文件移除
  * </pre>
  *
  * <p>多表持久化在 tables/（server.tables，每表一个 &lt;id&gt;.json：{id, name, mode, note, createdAt,
@@ -116,6 +121,7 @@ public final class SemQuestServer {
         Path dataFile = Paths.get(cfg.get("server.data", "tree-data.json"));
         Path vizFile = Paths.get(cfg.get("server.viz", "viz.html"));
         Path tablesDir = Paths.get(cfg.get("server.tables", "tables"));
+        Path archivesDir = Paths.get(cfg.get("server.archives", "archives"));
 
         String provider = normalizeProvider(cfg.get("backend", "jev"));
         SwitchableBackend backend = new SwitchableBackend(Demo.createBackend(cfg, provider, timeoutMs));
@@ -193,6 +199,7 @@ public final class SemQuestServer {
         server.createContext("/api/params", new ParamsHandler(cfg));
         server.createContext("/api/prompts", new PromptsHandler(cfg, tables));
         server.createContext("/api/trace", new TraceToggleHandler(tables));
+        server.createContext("/api/archives", new ArchiveHandler(tables, cfg, backend, tablesDir, archivesDir));
         // 动作流默认开关：trace.enabled 配置项（默认开），运行时仍可在 viz 🔎 热切换，重启回到本配置
         Trace.setEnabled(!"false".equalsIgnoreCase(cfg.get("trace.enabled", "true").trim()));
         server.setExecutor(Executors.newFixedThreadPool(4));
@@ -204,7 +211,7 @@ public final class SemQuestServer {
         // 配置热载：2s 轮询 properties mtime，保存即生效（双门控/查询缓存容量/判定提示词/树级规则/超时/凭据/模型清单/各后端 url·model）。
         // gate 应用到全部 noul 表，choiceGate 应用到全部 choice 表，questCacheSize 与 prompt.* 应用到全部表
         // （提示词热载同时清空各表查询缓存；prompt.rule.* 仅置换规则仍等于上次应用文本的表，自定义文本不动，置换落盘）。
-        // 不热载（重启生效）：server.port / server.data / server.viz / server.tables、schema、backend 首选。
+        // 不热载（重启生效）：server.port / server.data / server.viz / server.tables / server.archives、schema、backend 首选。
         final Path cfgPath = Paths.get(System.getProperty("semquest.config", Config.DEFAULT_FILE));
         final long[] lastMtime = { cfgPath.toFile().lastModified() };
         Thread watcher = new Thread(new Runnable() {
@@ -669,6 +676,24 @@ public final class SemQuestServer {
         return id;
     }
 
+    /** 表全量 JSON（meta+内嵌 schema+落位快照+主语+增长/修改记录）：persistTable 落盘与存档打包共用。 */
+    private static LinkedHashMap<String, Object> tableJson(Table t) {
+        LinkedHashMap<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("id", t.id);
+        m.put("name", t.name);
+        m.put("mode", t.tree.choiceMode() ? "choice" : "noul");
+        m.put("note", t.note);
+        m.put("createdAt", t.createdAt);
+        m.put("demo", t.demo);
+        m.put("schema", t.tree.schemaMap());
+        m.put("docs", t.tree.docsSnapshot());
+        m.put("subjects", t.tree.subjectsSnapshot());   // 主语表随表落盘（DESIGN-subject-node §8.3；旧文件无键回放为空表）
+        m.put("subjectMatrix", t.tree.subjectMatrixJson());   // 主语相关度矩阵随表落盘
+        m.put("grown", t.grown);
+        m.put("edits", t.edits);
+        return m;
+    }
+
     /**
      * 表落盘：meta + 内嵌 schema + 落位快照 + 增长/修改记录。
      * 同表并发写以 file 对象互斥；先写 &lt;id&gt;.json.tmp 再原子 rename——写一半崩溃不损旧快照。
@@ -676,19 +701,7 @@ public final class SemQuestServer {
     private static void persistTable(Table t) throws IOException {
         synchronized (t.file) {
             Files.createDirectories(t.file.getParent());
-            LinkedHashMap<String, Object> m = new LinkedHashMap<String, Object>();
-            m.put("id", t.id);
-            m.put("name", t.name);
-            m.put("mode", t.tree.choiceMode() ? "choice" : "noul");
-            m.put("note", t.note);
-            m.put("createdAt", t.createdAt);
-            m.put("demo", t.demo);
-            m.put("schema", t.tree.schemaMap());
-            m.put("docs", t.tree.docsSnapshot());
-            m.put("subjects", t.tree.subjectsSnapshot());   // 主语表随表落盘（DESIGN-subject-node §8.3；旧文件无键回放为空表）
-            m.put("subjectMatrix", t.tree.subjectMatrixJson());   // 主语相关度矩阵随表落盘
-            m.put("grown", t.grown);
-            m.put("edits", t.edits);
+            LinkedHashMap<String, Object> m = tableJson(t);
             Path tmp = t.file.resolveSibling(t.file.getFileName() + ".tmp");
             Files.write(tmp, Json.write(m).getBytes(UTF8));
             try {
@@ -856,15 +869,206 @@ public final class SemQuestServer {
                     return;
                 }
                 synchronized (t) {   // 等在途动作出锁再删文件，防删后回写复活
-                    Files.deleteIfExists(t.file);
-                    Files.deleteIfExists(Paths.get(t.file.toString() + ".snaps"));   // 快照栈一并清掉，防残留旧快照回灌鬼表
-                    Files.deleteIfExists(Paths.get(t.file.toString() + ".matrix"));   // 相关度矩阵文件一并清掉
+                    deleteTableFiles(t);
                 }
                 System.out.println("[删表] 「" + t.name + "」(" + id + ")");
                 json(ex, 200, "{\"ok\":true,\"id\":" + Json.str(id) + "}");
                 return;
             }
             ex.sendResponseHeaders(405, -1);
+        }
+    }
+
+    /** 表相关磁盘文件清理：主 JSON + 回退快照栈 + 相关度矩阵（删表与读档移除共用）。 */
+    private static void deleteTableFiles(Table t) throws IOException {
+        Files.deleteIfExists(t.file);
+        Files.deleteIfExists(Paths.get(t.file.toString() + ".snaps"));   // 快照栈一并清掉，防残留旧快照回灌鬼表
+        Files.deleteIfExists(Paths.get(t.file.toString() + ".matrix"));   // 相关度矩阵文件一并清掉
+    }
+
+    /** 存档默认名：存档-yyyyMMdd-HHmm（前端留空时兜底）。 */
+    private static String defaultArchiveName() {
+        return "存档-" + new SimpleDateFormat("yyyyMMdd-HHmm").format(new Date());
+    }
+
+    /** GET /api/archives 存档清单；POST {name} 全表存档；POST /api/archives/restore {id} 读档恢复全表。 */
+    private static final class ArchiveHandler extends BaseHandler implements HttpHandler {
+        private static final String PREFIX = "/api/archives";
+        private final ConcurrentHashMap<String, Table> tables;
+        private final Config cfg;
+        private final SwitchableBackend backend;
+        private final Path tablesDir;
+        private final Path archivesDir;
+
+        ArchiveHandler(ConcurrentHashMap<String, Table> tables, Config cfg,
+                       SwitchableBackend backend, Path tablesDir, Path archivesDir) {
+            this.tables = tables;
+            this.cfg = cfg;
+            this.backend = backend;
+            this.tablesDir = tablesDir;
+            this.archivesDir = archivesDir;
+        }
+
+        public void handle(HttpExchange ex) throws IOException {
+            String p = ex.getRequestURI().getPath();
+            String rest = p.startsWith(PREFIX) ? p.substring(PREFIX.length()) : p;
+            if (rest.equals("/restore")) {
+                if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+                    ex.sendResponseHeaders(405, -1);
+                    return;
+                }
+                doRestore(ex);
+                return;
+            }
+            if ("GET".equalsIgnoreCase(ex.getRequestMethod())) {
+                doList(ex);
+                return;
+            }
+            if ("POST".equalsIgnoreCase(ex.getRequestMethod())) {
+                doCreate(ex);
+                return;
+            }
+            ex.sendResponseHeaders(405, -1);
+        }
+
+        /** 存档清单：archives/*.json 解析元数据（全量解析取表数），按时间倒序。 */
+        private void doList(HttpExchange ex) throws IOException {
+            List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
+            if (Files.isDirectory(archivesDir)) {
+                List<Path> files = new ArrayList<Path>();
+                DirectoryStream<Path> ds = Files.newDirectoryStream(archivesDir, "*.json");
+                try {
+                    for (Path fp : ds) files.add(fp);
+                } finally {
+                    ds.close();
+                }
+                for (Path fp : files) {
+                    try {
+                        Map<String, Object> m = Json.parseObject(new String(Files.readAllBytes(fp), UTF8));
+                        LinkedHashMap<String, Object> item = new LinkedHashMap<String, Object>();
+                        item.put("id", textVal(m.get("id"), ""));
+                        item.put("name", textVal(m.get("name"), ""));
+                        item.put("time", m.get("time") instanceof Number ? ((Number) m.get("time")).longValue() : 0L);
+                        item.put("tables", m.get("tables") instanceof List ? ((List<?>) m.get("tables")).size() : 0);
+                        out.add(item);
+                    } catch (Exception e) {
+                        System.out.println("[存档] 跳过坏存档文件 " + fp.getFileName() + ": " + e.getMessage());
+                    }
+                }
+            }
+            Collections.sort(out, new Comparator<Map<String, Object>>() {
+                public int compare(Map<String, Object> a, Map<String, Object> b) {
+                    return Long.compare(((Number) b.get("time")).longValue(), ((Number) a.get("time")).longValue());
+                }
+            });
+            json(ex, 200, Json.write(out));
+        }
+
+        /** 全表存档：每表 tableJson 打包，archives/&lt;id&gt;.json tmp+move 原子落盘。 */
+        private void doCreate(HttpExchange ex) throws IOException {
+            try {
+                Map<String, Object> req = Json.parseObject(readBody(ex));
+                String name = textVal(req.get("name"), "").trim();   // 空名宽容兜底为默认名（与 viz 默认填充同语义）
+                if (name.isEmpty()) name = defaultArchiveName();
+                json(ex, 200, Json.write(snapshotAll(name)));
+            } catch (IllegalArgumentException e) {
+                json(ex, 400, "{\"error\":" + Json.str(e.getMessage() == null ? "非法请求" : e.getMessage()) + "}");
+            }
+        }
+
+        private LinkedHashMap<String, Object> snapshotAll(String name) throws IOException {
+            List<Object> arr = new ArrayList<Object>();
+            for (Table t : tables.values()) {
+                synchronized (t) {
+                    arr.add(tableJson(t));
+                }
+            }
+            String id = "a-" + Long.toString(System.currentTimeMillis(), 36);
+            while (Files.exists(archivesDir.resolve(id + ".json"))) {
+                id = "a-" + Long.toString(System.currentTimeMillis(), 36)
+                        + "-" + Long.toString(System.nanoTime() % 1000000L, 36);
+            }
+            Path file = archivesDir.resolve(id + ".json");
+            LinkedHashMap<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("id", id);
+            m.put("name", name);
+            m.put("time", System.currentTimeMillis());
+            m.put("tables", arr);
+            synchronized (file) {
+                Files.createDirectories(archivesDir);
+                Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+                Files.write(tmp, Json.write(m).getBytes(UTF8));
+                try {
+                    Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+            System.out.println("[存档] 「" + name + "」（" + arr.size() + " 张表）→ " + file.getFileName());
+            LinkedHashMap<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("id", id);
+            out.put("name", name);
+            out.put("time", m.get("time"));
+            out.put("tables", arr.size());
+            return out;
+        }
+
+        /** 读档：存档内每表零模型回放重建替换现表；不在存档中的现表内存+磁盘移除。 */
+        private void doRestore(HttpExchange ex) throws IOException {
+            try {
+                Map<String, Object> req = Json.parseObject(readBody(ex));
+                String id = text(req, "id").trim();
+                json(ex, 200, Json.write(restoreArchive(id)));
+            } catch (IllegalArgumentException e) {
+                json(ex, 400, "{\"error\":" + Json.str(e.getMessage() == null ? "非法请求" : e.getMessage()) + "}");
+            }
+        }
+
+        private LinkedHashMap<String, Object> restoreArchive(String id) throws IOException {
+            if (id.isEmpty()) throw new IllegalArgumentException("缺存档 id");
+            Path file = archivesDir.resolve(id + ".json");
+            if (!Files.exists(file)) throw new IllegalArgumentException("存档不存在: " + id);
+            Map<String, Object> m = Json.parseObject(new String(Files.readAllBytes(file), UTF8));
+            if (!(m.get("tables") instanceof List)) {
+                throw new IllegalArgumentException("存档缺 tables: " + file.getFileName());
+            }
+            String name = textVal(m.get("name"), id);
+            Map<String, Table> rebuilt = new LinkedHashMap<String, Table>();
+            for (Object o : (List<?>) m.get("tables")) {
+                if (!(o instanceof Map)) continue;
+                @SuppressWarnings("unchecked")
+                Map<String, Object> tm = (Map<String, Object>) o;
+                if (!(tm.get("id") instanceof String) || String.valueOf(tm.get("id")).trim().isEmpty()) continue;
+                Table nt = loadTable(tm, backend, tablesDir.resolve(((String) tm.get("id")).trim() + ".json"));
+                loadRollbackSnaps(nt);   // 启动装载同款：回灌回退快照栈
+                loadMatrix(nt);          // 回灌相关度矩阵
+                synchronized (nt) {
+                    applyTreeRuntime(cfg, nt.tree);   // 运行时配置重铺（快照不含树级运行时配置，同回退/重播）
+                    nt.tree.setPrompts(appliedPrompts[0]);
+                    if (nt.tree.autoZoneIfNeeded()) persistTable(nt);
+                }
+                rebuilt.put(nt.id, nt);
+            }
+            for (Table old : tables.values()) {
+                if (rebuilt.containsKey(old.id)) continue;
+                synchronized (old) {   // 等在途动作出锁再删文件，防删后回写复活
+                    deleteTableFiles(old);
+                }
+                tables.remove(old.id);
+                System.out.println("[读档] 表「" + old.name + "」不在存档中，已移除");
+            }
+            for (Table nt : rebuilt.values()) {
+                Table old = tables.get(nt.id);
+                if (old != null) synchronized (old) { /* 等旧对象在途动作出锁再替换 */ }
+                tables.put(nt.id, nt);
+                persistTable(nt);   // 回放重建后立即落盘，保证磁盘=内存
+            }
+            System.out.println("[读档] 已恢复存档「" + name + "」：" + rebuilt.size() + " 张表");
+            LinkedHashMap<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("ok", true);
+            out.put("name", name);
+            out.put("restored", rebuilt.size());
+            return out;
         }
     }
 
@@ -1297,11 +1501,25 @@ public final class SemQuestServer {
                 return;
             }
             String nm = name.trim();
+            int limit = 0;   // 缺省全量；详情首屏 3 条由前端显式传 limit=3（服务端只裁前 3 条已评），展开态不带参数/传 0 拿全量
+            String lim = param(ex, "limit");
+            if (lim != null && !lim.trim().isEmpty()) {
+                try {
+                    limit = Integer.parseInt(lim.trim());
+                } catch (NumberFormatException e) {
+                    json(ex, 400, "{\"error\":" + Json.str("limit 须为整数") + "}");
+                    return;
+                }
+                if (limit < 0) {
+                    json(ex, 400, "{\"error\":" + Json.str("limit 不可为负") + "}");
+                    return;
+                }
+            }
             LinkedHashMap<String, Object> out = new LinkedHashMap<String, Object>(t.tree.metaMap());
             out.put("node", nm);
             out.put("matrixOn", t.tree.dimMatrixOn());
             out.put("pairReady", t.tree.dimPairReady());
-            out.putAll(t.tree.matrixView(nm));   // 内含 parent=节点所在层
+            out.putAll(t.tree.matrixView(nm, limit));   // 内含 parent=节点所在层
             String layer = (String) out.get("parent");
             if (layer != null) {
                 out.put("trimGate", SemQuestTree.trimMean(new ArrayList<Double>(t.tree.matrixOf(layer).values())));
@@ -1952,36 +2170,58 @@ public final class SemQuestServer {
                                         Config cfg, SwitchableBackend backend, GrowthState gstate,
                                         Map<String, List<String[]>> dimTmp, SemQuestTree.SubjectAssign subj) throws IOException {
         if (!growthEnabledOf(cfg, gstate)) return;
-        // 触发判定：落位全为兜底叶，或空树根叶（ROOT 本身是叶 = 还没有任何分支）
+        // 触发判定按主语分组（承接只挡同主语）：每个命中的主语各自看——组内全为兜底叶才在该主语
+        // 的断路层生长；组内已有真实承接叶说明该主语已被树接住，跳过。多主语命中互不挡：
+        // 用户组被真实叶接住不影响李瑞组落兜底触发生长；空树根叶视作无主语兜底组
         Map<String, Object> rootLv = t.tree.nodeLevel(null);
         String rootName = rootLv == null ? null : String.valueOf(rootLv.get("name"));
         boolean rootIsLeaf = rootLv != null && Boolean.TRUE.equals(rootLv.get("leaf"));
-        String fb = null;        // 触发落位（兜底叶或根叶）
-        String parent = null;    // 断路层（新枝挂靠层）
+        LinkedHashMap<String, List<String>> bySubj = new LinkedHashMap<String, List<String>>();
         for (String leaf : rep.leaves) {
-            if (leaf.endsWith(SemQuestTree.OTHER_SUFFIX)) {
-                fb = leaf;
-                parent = leaf.substring(0, leaf.length() - SemQuestTree.OTHER_SUFFIX.length());
-            } else if (rootIsLeaf && leaf.equals(rootName)) {
-                fb = leaf;    // 空树根叶：内容落在了还没有分支的 ROOT 上
-                parent = leaf;
-            } else {
-                return;    // 落位里有真实承接叶 → 树里已有这类类别，不生长
-            }
+            String key = t.tree.leafSubjectOf(leaf);
+            List<String> g = bySubj.get(key);
+            if (g == null) { g = new ArrayList<String>(); bySubj.put(key, g); }
+            g.add(leaf);
         }
-        if (fb == null) return;
-        List<String[]> siblings = t.tree.branchView(parent);
-        if (siblings == null) return;
-        int maxBranches = cfg.getInt("growth.maxBranches", 20);
+        List<List<String>> pending = new ArrayList<List<String>>();   // 全兜底组：[fb, parent, groupSubject]
+        for (Map.Entry<String, List<String>> e : bySubj.entrySet()) {
+            String fb = null, parent = null;
+            boolean hasReal = false;
+            for (String leaf : e.getValue()) {
+                if (leaf.endsWith(SemQuestTree.OTHER_SUFFIX)) {
+                    fb = leaf;
+                    parent = leaf.substring(0, leaf.length() - SemQuestTree.OTHER_SUFFIX.length());
+                } else if (rootIsLeaf && leaf.equals(rootName)) {
+                    fb = leaf;    // 空树根叶：内容落在了还没有分支的 ROOT 上
+                    parent = leaf;
+                } else {
+                    hasReal = true;   // 该主语已被真实叶承接
+                }
+            }
+            if (fb == null) continue;   // 组内无兜底落位（纯真实承接），静默跳过
+            if (hasReal) {
+                Map<String, Object> sd = new LinkedHashMap<String, Object>();
+                sd.put("subject", e.getKey());
+                sd.put("fallback", fb);
+                sd.put("docId", docId);
+                Trace.record(t.id, "act.grow-skip", "主语「" + e.getKey() + "」组内已有真实承接叶，跳过生长", sd, null, null, 0, 0, 0);
+                continue;
+            }
+            List<String> one = new ArrayList<String>();
+            one.add(fb); one.add(parent); one.add(e.getKey());
+            pending.add(one);
+        }
+        if (pending.isEmpty()) return;
         // 生成器：mock 判定链路配 MockGenerator（零 token E2E）；真实链路 openrouter chat
-        // （层满降维抽父共用同一生成器，故构造在层满检查前）
+        // （层满降维抽父共用同一生成器，故构造在层满检查前）——多组生长共用一个
         CriterionGenerator gen;
+        String firstParent = pending.get(0).get(1);
         if ("mock".equals(backend.name())) {
             gen = new CriterionGenerator.MockGenerator();
         } else {
             String apiKey = cfg.get("openrouter.apikey", null);
             if (apiKey == null || apiKey.trim().isEmpty()) {
-                growthStep(out, parent, 0, 0, 0, 0, null, null, "缺 openrouter 凭据，无法生成判据");
+                growthStep(out, firstParent, 0, 0, 0, 0, null, null, "缺 openrouter 凭据，无法生成判据");
                 return;
             }
             try {
@@ -1992,13 +2232,21 @@ public final class SemQuestServer {
                         cfg.getInt("growth.maxTokens", 0), cfg.get("growth.thinking", null),
                         cfg.get("growth.extend.prompt", null),
                         t.id, cfg.get("prompt.dim.reduce", null), cfg.get("prompt.dim.fix", null),
-                        cfg.get("prompt.subject.profile", null), cfg.get("growth.subject.rules", null));
+                        cfg.get("prompt.subject.profile", null), cfg.get("growth.subject.rules", null),
+                        cfg.getInt("subject.profile.maxChars", 500));
             } catch (IllegalStateException e) {
                 // 提示词文件装载失败：不外抛，记入 growthStep.failed（与生成失败同路径）
-                growthStep(out, parent, 0, 0, 0, 0, null, null, "生长提示词装载失败: " + e.getMessage());
+                growthStep(out, firstParent, 0, 0, 0, 0, null, null, "生长提示词装载失败: " + e.getMessage());
                 return;
             }
         }
+        List<String> leaves = new ArrayList<String>(rep.leaves);   // 多组生长的落位替换链（收编新枝逐一换入）
+        boolean grew = false, anySubjNewLeaf = false;
+        for (List<String> one : pending) {
+            String fb = one.get(0), parent = one.get(1), groupSubject = one.get(2);
+        List<String[]> siblings = t.tree.branchView(parent);
+        if (siblings == null) continue;
+        int maxBranches = cfg.getInt("growth.maxBranches", 20);
         if (siblings.size() >= maxBranches) {   // 护栏：层满先尝试降维腾名额，失败才拒绝
             Map<String, Object> rd = new LinkedHashMap<String, Object>();
             rd.put("parent", parent);
@@ -2015,12 +2263,12 @@ public final class SemQuestServer {
             if (!freed) {
                 growthStep(out, parent, 0, 0, 0, 0, null, null,
                         "该层分支已满（growth.maxBranches=" + maxBranches + "），降维未腾出名额");
-                return;
+                continue;
             }
             siblings = t.tree.branchView(parent);   // 降维成功：层内名额已腾出，刷新兄弟清单照常生长
             if (siblings == null || siblings.size() >= maxBranches) {
                 growthStep(out, parent, 0, 0, 0, 0, null, null, "降维后层内仍满，放弃生长");
-                return;
+                continue;
             }
         }
         // 高分落选信号：断路层本次判定里未过落位门控但 P 值 ≥ growth.nearMiss.gate 的分支（判据已有，零额外调用）
@@ -2046,12 +2294,12 @@ public final class SemQuestServer {
                     cfg.getInt("growth.maxNew", 2), injectSubject);
         } catch (Exception e) {
             growthStep(out, parent, 0, 0, 0, 0, null, null, "判据生成失败: " + e.getMessage());
-            return;
+            continue;
         }
         if (g.branches.isEmpty()) {
             growthStep(out, parent, g.inputTokens, g.outputTokens, g.latencyMs, 0, null, null,
                     "生成器认为该层无值得生长的区分");
-            return;
+            continue;
         }
         // 逐分支验收（双测）：growNode 入树（本条在重判存量里）→ 收编判定 → 维度递进（子维度 > 父维度）→
         // 任一不过 undoGrow 原位回滚
@@ -2114,8 +2362,8 @@ public final class SemQuestServer {
                 // 主语口径（节点主语只由判定面决定，不由抽取模型决定）：承接 → 节点直接挂归属命中的主语
                 //（零登记，主语表不动）；判定面有主语但未承接 → 字面登记（§3.3 主语创建唯一时机）；
                 // 判定面判无主语 → 零动作（生成提示词也未注入 subject 规则，两端同源不打架）
-                if (subj != null && subj.hasSubject && subj.hits != null && !subj.hits.isEmpty()) {
-                    String owner = subj.hits.get(0);
+                if (groupSubject != null) {   // 承接口径随组：新枝挂触发生长的组主语（多主语命中时各归各）
+                    String owner = groupSubject;
                     t.tree.setNodeSubject(name, owner);
                     rec.put("subject", owner);   // 回放重建指针用
                     Map<String, Object> sd = new LinkedHashMap<String, Object>();
@@ -2170,10 +2418,8 @@ public final class SemQuestServer {
             rolledBack.add(name);
         }
         if (newLeaf != null) {
-            List<Object> lv = new ArrayList<Object>(rep.leaves);
-            lv.remove(fb);
-            lv.add(newLeaf);
-            out.put("leaves", lv);   // 本条已收编进新枝：响应落位换成新枝
+            leaves.remove(fb);
+            leaves.add(newLeaf);   // 本条已收编进新枝：落位替换链更新（外层统一写回响应）
             growthStep(out, parent, g.inputTokens, g.outputTokens, g.latencyMs, kept.size(), kept, null, null);
         } else {
             growthStep(out, parent, g.inputTokens, g.outputTokens, g.latencyMs, 0, null, rolledBack,
@@ -2190,7 +2436,14 @@ public final class SemQuestServer {
                 ? "横向生长完成 · 收编「" + newLeaf + "」"
                 : "横向生长全回滚（" + rolledBack.size() + " 候选均未过验收）",
                 fd, null, null, 0, 0, 0);
-        if (newLeaf != null && t.tree.nodeSubjectOf(newLeaf) != null && !t.tree.zoned()) {
+        if (newLeaf != null) {
+            grew = true;
+            if (t.tree.nodeSubjectOf(newLeaf) != null) anySubjNewLeaf = true;
+        }
+        }   // 多组生长循环（每组一个主语的断路层）
+        if (grew && !leaves.equals(rep.leaves)) out.put("leaves", leaves);   // 有收编才换响应落位
+        if (!grew) return;
+        if (anySubjNewLeaf && !t.tree.zoned()) {
             // 未分区结构首次收编挂主语：全量分区化（新枝已由收编段 moveToZone 归位，规范化器幂等收敛）；
             // 已分区结构归位已在收编段就地完成，这里不再重复重组（省一次 bustQuestCache 全量扫描）
             t.tree.restructureZones();
@@ -2887,7 +3140,8 @@ public final class SemQuestServer {
         return !"false".equalsIgnoreCase(cfg.get("growth.dimGate", "true"));
     }
 
-    /** growthStep 组装进 out：branches=验收保留的新枝明细；failedBranches=已回滚的分支名；failed=放弃原因。 */
+    /** growthStep 组装进 out（聚合列表：一条内容可按主语多组生长，每组一条；branches=验收保留的新枝明细；
+     *  failedBranches=已回滚的分支名；failed=放弃原因）。 */
     private static void growthStep(Map<String, Object> out, String parent,
                                    int inTok, int outTok, long ms, int keptCount,
                                    List<Object> kept, List<Object> failedBranches, String failed) {
@@ -2901,7 +3155,10 @@ public final class SemQuestServer {
         if (kept != null) gs.put("branches", kept);
         if (failedBranches != null) gs.put("failedBranches", failedBranches);
         if (failed != null) gs.put("failed", failed);
-        out.put("growthStep", gs);
+        List<Object> l = out.get("growthStep") instanceof List
+                ? new ArrayList<Object>((List<?>) out.get("growthStep")) : new ArrayList<Object>();
+        l.add(gs);   // 聚合列表：前端按数组渲染（多主语命中时各组生长各一张卡片）
+        out.put("growthStep", l);
     }
 
     // ── 节点延伸（深度生长）：水位/手动双触发，后台单工串行闭环，不阻塞 add/quest ──
@@ -2925,7 +3182,8 @@ public final class SemQuestServer {
                 cfg.getInt("growth.maxTokens", 0), cfg.get("growth.thinking", null),
                 cfg.get("growth.extend.prompt", null),
                 t.id, cfg.get("prompt.dim.reduce", null), cfg.get("prompt.dim.fix", null),
-                cfg.get("prompt.subject.profile", null), cfg.get("growth.subject.rules", null));
+                cfg.get("prompt.subject.profile", null), cfg.get("growth.subject.rules", null),
+                cfg.getInt("subject.profile.maxChars", 500));
     }
 
     /** 延伸水位：growth.splitAt × growth.splitFactor（默认 255×0.7=178），≤0 视为关闭水位触发。 */
@@ -3097,7 +3355,8 @@ public final class SemQuestServer {
                 cfg.getInt("growth.maxTokens", 0), cfg.get("growth.thinking", null),
                 cfg.get("growth.extend.prompt", null),
                 t.id, cfg.get("prompt.dim.reduce", null), cfg.get("prompt.dim.fix", null),
-                cfg.get("prompt.subject.profile", null), cfg.get("growth.subject.rules", null));
+                cfg.get("prompt.subject.profile", null), cfg.get("growth.subject.rules", null),
+                cfg.getInt("subject.profile.maxChars", 500));
     }
 
     /** 画像字数护栏：超出 subject.profile.maxChars（默认 500）按句末标点截断——提示词已约束概述风格与上限，护栏防 LLM 超标。 */

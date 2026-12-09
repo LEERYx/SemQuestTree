@@ -189,7 +189,7 @@ prompt.dim.fix=prompts/dim-fix-prompt.txt
 subject.on=false
 subject.gate=0.5
 subject.profile.batch=32
-# 画像字数上限（提示词约束概述风格，代码按句末标点截断兜底护栏）
+# 画像字数上限（值动态注入画像提示词 {maxChars} 上限句；代码按句末标点截断兜底护栏）
 subject.profile.maxChars=500
 subject.simGate=0.85
 subject.maxDocs=64

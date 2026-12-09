@@ -7,485 +7,461 @@
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
-    background: #0e1116; color: #d7dde6;
+    background: #ffffff; color: #1f2733;
     font: 14px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
     height: 100vh; display: flex; flex-direction: column; overflow: hidden;
   }
-  header {
-    display: flex; align-items: center; gap: 18px;
-    padding: 13px 20px; border-bottom: 1px solid #232a36; background: #12161d; flex-shrink: 0;
+  /* ── 顶栏菜单：白底文字按钮（无图标）── */
+  header.menubar {
+    display: flex; align-items: center; gap: 14px;
+    padding: 0 20px; height: 50px; border-bottom: 1px solid #e4e7ec;
+    background: #ffffff; flex-shrink: 0;
   }
-  .title { font-size: 17px; font-weight: 700; letter-spacing: 1px; }
-  .title .en { color: #5eead4; font-weight: 500; font-size: 13px; margin-left: 6px;
+  .brand { font-size: 16px; font-weight: 700; letter-spacing: 1px; color: #111827; }
+  .brand .en { color: #949daa; font-weight: 500; font-size: 12px; margin-left: 6px;
     font-family: ui-monospace, Menlo, monospace; }
-  .tbl-name { font-size: 15px; font-weight: 700; color: #f2d38b;
+  .menu-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+  .mbtn { background: transparent; border: none; color: #3c4657; font-size: 13.5px;
+    cursor: pointer; padding: 6px 12px; border-radius: 6px; font-family: inherit; }
+  .mbtn:hover { background: #f0f2f5; color: #111827; }
+  .mbtn:disabled { color: #c0c7d2; cursor: default; background: transparent; }
+  .tbl-name { font-size: 14px; font-weight: 700; color: #111827;
     font-family: ui-monospace, Menlo, monospace; }
-  .stats { color: #8b95a5; font-size: 12.5px; }
+  .tbl-edit { font-size: 12px; color: #2563eb; cursor: pointer; }
+  .tbl-edit:hover { text-decoration: underline; }
+  .stats { color: #949daa; font-size: 12px; }
   main { flex: 1; display: flex; min-height: 0; }
-  #treePanel { width: 46%; min-width: 400px; border-right: 1px solid #232a36;
+  /* ── 左侧表列表（MySQL 风侧栏）：表一列纵向排列，点击进表 ── */
+  #sidebar { width: 232px; flex: none; border-right: 1px solid #e4e7ec; background: #f7f8fa;
+    display: flex; flex-direction: column; overflow: hidden; }
+  .sb-title { font-size: 12px; color: #949daa; letter-spacing: 2px; padding: 14px 14px 8px; }
+  .sb-count { float: right; color: #c0c7d2; }
+  #tableList { flex: 1; overflow-y: auto; padding: 0 8px 12px; }
+  .sb-item { padding: 8px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 2px;
+    border: 1px solid transparent; }
+  .sb-item:hover { background: #eef0f4; }
+  .sb-item.active { background: #eef3ff; border-color: #c9d9ff; }
+  .sb-line1 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .sb-name { font-size: 13.5px; font-weight: 600; color: #1f2733; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; }
+  #contentArea { flex: 1; display: flex; min-width: 0; }
+  #tableView { flex: 1; display: flex; min-width: 0; }
+  #treePanel { width: 46%; min-width: 400px; border-right: 1px solid #e4e7ec;
     overflow: auto; padding: 14px 12px 30px; }
   #detailPanel { flex: 1; overflow: auto; padding: 18px 24px 40px; }
-  .panel-head { font-size: 12px; color: #8b95a5; padding: 0 8px 10px;
+  .panel-head { font-size: 12px; color: #949daa; padding: 0 8px 10px;
     display: flex; justify-content: space-between; align-items: center; }
-  .panel-head .hint { color: #5b6472; }
-  .btn { background: #1a212c; border: 1px solid #2c3648; color: #9aa4b2;
-    border-radius: 6px; padding: 3px 12px; font-size: 12px; cursor: pointer; }
-  .btn:hover { color: #d7dde6; border-color: #3a4658; }
-  .btn.primary { background: #173229; border-color: #245743; color: #5eead4; }
+  .panel-head .hint { color: #949daa; }
+  .btn { background: #ffffff; border: 1px solid #d0d5dd; color: #3c4657;
+    border-radius: 6px; padding: 3px 12px; font-size: 12px; cursor: pointer; font-family: inherit; }
+  .btn:hover { color: #111827; border-color: #98a2b3; background: #f9fafb; }
+  .btn.primary { background: #2563eb; border-color: #2563eb; color: #ffffff; }
+  .btn.primary:hover { background: #1d4fd8; border-color: #1d4fd8; color: #ffffff; }
   .row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
     padding: 5px 10px; border-radius: 7px; margin-bottom: 1px; }
-  .row:hover { background: #1a212c; }
+  .row:hover { background: #f4f6f9; }
   .row.clickable { cursor: pointer; }
-  .row.selected { background: #1d2a3a; outline: 1px solid #2c4a63; }
-  .chev { width: 13px; flex-shrink: 0; color: #5eead4; font-size: 11px; }
-  .icon { font-size: 10px; color: #4d586a; width: 13px; flex-shrink: 0; }
-  .internal > .row > .icon { color: #5eead4; }
-  .leaf .icon { color: #e8b64c; }
-  .leaf.zero .icon { color: #4d586a; }
-  .name { font-family: ui-monospace, Menlo, monospace; font-size: 13px; color: #c9d2de; }
-  .leaf .name { color: #f2d38b; }
-  .tag { font-size: 10px; padding: 0 6px; border-radius: 99px; background: #3a2d1a;
-    color: #e8b64c; border: 1px solid #57431f; }
+  .row.selected { background: #eef3ff; outline: 1px solid #b9cef7; }
+  .chev { width: 13px; flex-shrink: 0; color: #949daa; font-size: 11px; }
+  .icon { font-size: 10px; color: #b4bcc8; width: 13px; flex-shrink: 0; }
+  .internal > .row > .icon { color: #2563eb; }
+  .leaf .icon { color: #8a6b1f; }
+  .leaf.zero .icon { color: #b4bcc8; }
+  .name { font-family: ui-monospace, Menlo, monospace; font-size: 13px; color: #1f2733; }
+  .leaf .name { color: #4a3f19; }
+  .tag { font-size: 10px; padding: 0 6px; border-radius: 99px; background: #faf3e3;
+    color: #8a6b1f; border: 1px solid #e4d3a7; }
   .badge { font-size: 11px; min-width: 20px; text-align: center; padding: 0 6px;
-    border-radius: 99px; background: #173229; color: #5eead4;
-    border: 1px solid #245743; font-family: ui-monospace, Menlo, monospace; }
-  .badge.zero { background: transparent; color: #4d586a; border-color: #2a323f; }
-  .crit { flex-basis: 100%; font-size: 11.5px; color: #7c8698; padding-left: 33px;
+    border-radius: 99px; background: #eef3ff; color: #2563eb;
+    border: 1px solid #c9d9ff; font-family: ui-monospace, Menlo, monospace; }
+  .badge.zero { background: transparent; color: #b4bcc8; border-color: #e4e7ec; }
+  .crit { flex-basis: 100%; font-size: 11.5px; color: #8a93a3; padding-left: 33px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .empty { color: #5b6472; text-align: center; margin-top: 32vh; font-size: 14px; line-height: 2.1; }
-  .empty span { font-size: 12px; color: #454e5c; }
-  .loading, .error { color: #8b95a5; margin-top: 20px; }
-  .error { color: #ef7d7d; }
+  .empty { color: #949daa; text-align: center; margin-top: 32vh; font-size: 14px; line-height: 2.1; }
+  .empty span { font-size: 12px; color: #c0c7d2; }
+  .loading, .error { color: #949daa; margin-top: 20px; }
+  .error { color: #d92d20; }
 /* ── 等待进度圈：add/quest 等待期间轮询本表动作流增量，事件逐行追加 + 圆环随事件数推进 ── */
   .q-progress { margin-top: 20px; min-width: 0; }
   .q-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .q-ring { width: 30px; height: 30px; transform: rotate(-90deg); flex: none; }
   .q-ring circle { fill: none; stroke-width: 3.2; }
-  .q-ring-bg { stroke: #22304a; }
-  .q-ring-fg { stroke: #5eead4; stroke-linecap: round; stroke-dasharray: 97.4; stroke-dashoffset: 97.4;
+  .q-ring-bg { stroke: #e4e7ec; }
+  .q-ring-fg { stroke: #2563eb; stroke-linecap: round; stroke-dasharray: 97.4; stroke-dashoffset: 97.4;
     transition: stroke-dashoffset .35s ease; }
   @keyframes qBreath { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: .25; } }
   .q-ring-fg.breathing { animation: qBreath 1.4s ease-in-out infinite; }
-  .q-ring-pct { font-size: 12px; font-family: ui-monospace, Menlo, monospace; color: #5eead4; flex: none; }
-  .q-ring-text { font-size: 12px; color: #8b95a5; overflow: hidden; text-overflow: ellipsis;
+  .q-ring-pct { font-size: 12px; font-family: ui-monospace, Menlo, monospace; color: #2563eb; flex: none; }
+  .q-ring-text { font-size: 12px; color: #5c6675; overflow: hidden; text-overflow: ellipsis;
     white-space: nowrap; min-width: 0; flex: 1; }
-  .q-evlist { margin-top: 8px; max-height: 190px; overflow-y: auto; display: flex; flex-direction: column;
-    gap: 3px; padding-right: 4px; }
-  /* 滚动裁切边上的半行文字看着像重影：内容溢出时顶部渐隐，被裁的行优雅淡出（未溢出不启用，首行完整显示） */
-  .q-evlist.overflow { -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 18px);
-    mask-image: linear-gradient(180deg, transparent 0, #000 18px); }
-  .q-ev { font-size: 12px; color: #77808f; line-height: 1.55; min-width: 0;
+  .q-evlist { margin-top: 8px; display: flex; flex-direction: column;
+    gap: 3px; padding-right: 4px; }   /* 不限高：事件区竖直方向随内容自然延长，由页签滚动承接 */
+  .q-ev { font-size: 12px; color: #8a93a3; line-height: 1.55; min-width: 0;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .q-ev.now { color: #a9b4c5; }
-  .q-ev-n { color: #4d586a; font-family: ui-monospace, Menlo, monospace; font-size: 11px;
+  .q-ev.now { color: #1f2733; }
+  .q-ev-n { color: #b4bcc8; font-family: ui-monospace, Menlo, monospace; font-size: 11px;
     margin-right: 5px; }
   .d-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
   .d-name { font-family: ui-monospace, Menlo, monospace; font-size: 18px;
-    color: #f2d38b; font-weight: 700; }
-  .d-count { margin-left: auto; font-size: 12px; color: #5eead4; }
-  .crumbs { font-size: 12px; color: #8b95a5; margin-bottom: 14px; }
+    color: #111827; font-weight: 700; }
+  .d-count { margin-left: auto; font-size: 12px; color: #2563eb; }
+  .crumbs { font-size: 12px; color: #8a93a3; margin-bottom: 14px; }
   .crumb { font-family: ui-monospace, Menlo, monospace; }
-  .sep { margin: 0 7px; color: #454e5c; }
-  .d-crit { background: #12161d; border: 1px solid #232a36; border-radius: 8px;
-    padding: 10px 14px; font-size: 12.5px; color: #9aa4b2; margin-bottom: 18px; }
+  .sep { margin: 0 7px; color: #cbd2dc; }
+  .d-crit { background: #f7f8fa; border: 1px solid #e4e7ec; border-radius: 8px;
+    padding: 10px 14px; font-size: 12.5px; color: #5c6675; margin-bottom: 18px; }
   .d-crit div + div { margin-top: 4px; }
-  .d-sub { font-size: 12px; letter-spacing: 2px; color: #8b95a5; margin-bottom: 10px; }
-  .d-none { color: #5b6472; font-size: 13px; }
-  .doc { position: relative; background: #12161d; border: 1px solid #232a36; border-radius: 10px;
+  .d-sub { font-size: 12px; letter-spacing: 2px; color: #949daa; margin-bottom: 10px; }
+  .d-none { color: #949daa; font-size: 13px; }
+  .doc { position: relative; background: #ffffff; border: 1px solid #e4e7ec; border-radius: 10px;
     padding: 12px 14px; margin-bottom: 10px; }
-  .doc:hover { border-color: #354052; }
+  .doc:hover { border-color: #cbd2dc; }
   .doc-del { position: absolute; top: 9px; right: 10px; border: none; background: transparent;
-    color: #5b6472; cursor: pointer; font-size: 13px; padding: 2px 8px; border-radius: 5px; }
-  .doc-del:hover { color: #ef7d7d; background: #2a1414; }
+    color: #949daa; cursor: pointer; font-size: 13px; padding: 2px 8px; border-radius: 5px; }
+  .doc-del:hover { color: #d92d20; background: #fdecec; }
   .doc-del:disabled { opacity: .4; cursor: default; }
   .doc-id { display: inline-block; font-family: ui-monospace, Menlo, monospace;
-    font-size: 11.5px; color: #5eead4; background: #12241f;
-    border: 1px solid #245743; border-radius: 5px; padding: 0 7px; margin-bottom: 7px; }
-  .doc-content { font-size: 13.5px; color: #c9d2de; }
-  .doc-via { margin-top: 7px; font-size: 11.5px; color: #5b6472; }
-  .d-more { text-align: center; padding: 8px 0; font-size: 12.5px; color: #5eead4;
-    cursor: pointer; border: 1px dashed #245743; border-radius: 8px; }
-  .d-more:hover { border-color: #35a08a; background: #101a18; }
-  .menu { position: fixed; background: #161b24; border: 1px solid #2c3648;
-    border-radius: 8px; padding: 4px; z-index: 50; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
-  .menu div { padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; }
-  .menu div:hover { background: #1d2a3a; }
-  .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.55);
+    font-size: 11.5px; color: #2563eb; background: #eef3ff;
+    border: 1px solid #c9d9ff; border-radius: 5px; padding: 0 7px; margin-bottom: 7px; }
+  .doc-content { font-size: 13.5px; color: #1f2733; }
+  .doc-via { margin-top: 7px; font-size: 11.5px; color: #949daa; }
+  .d-more { text-align: center; padding: 8px 0; font-size: 12.5px; color: #2563eb;
+    cursor: pointer; border: 1px dashed #c9d9ff; border-radius: 8px; }
+  .d-more:hover { border-color: #2563eb; background: #f5f8ff; }
+  /* ── 读档弹窗：存档行（名称+时间+表数，点击恢复） ── */
+  #rst-list { max-height: 56vh; overflow: auto; }
+  .rst-item { display: flex; align-items: center; gap: 10px; padding: 9px 12px;
+    border: 1px solid #e4e7ec; border-radius: 8px; margin-bottom: 6px; cursor: pointer; }
+  .rst-item:hover { border-color: #c9d9ff; background: #f7f9fe; }
+  .rst-item .r-main { flex: 1; min-width: 0; }
+  .rst-item .r-name { font-size: 13px; color: #1f2733; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rst-item .r-sub { font-size: 11px; color: #949daa; font-family: ui-monospace, Menlo, monospace; margin-top: 2px; }
+  .rst-item .r-cnt { flex: none; font-size: 11px; color: #2563eb; background: #eef3ff;
+    border: 1px solid #c9d9ff; border-radius: 9px; padding: 1px 8px; }
+  .menu { position: fixed; background: #ffffff; border: 1px solid #e4e7ec;
+    border-radius: 8px; padding: 4px; z-index: 50; box-shadow: 0 8px 24px rgba(16,24,40,.12); }
+  .menu div { padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; color: #3c4657; }
+  .menu div:hover { background: #f0f2f5; }
+  .overlay { position: fixed; inset: 0; background: rgba(16,24,40,.4);
     display: flex; align-items: center; justify-content: center; z-index: 60; }
-  .dialog { background: #12161d; border: 1px solid #2c3648; border-radius: 12px;
-    padding: 20px 22px; width: 500px; }
-  .dialog h3 { font-size: 15px; color: #d7dde6; margin-bottom: 4px; }
-  .dialog h3 code { color: #5eead4; font-size: 14px; }
-  .dlg-note { font-size: 12px; color: #8b95a5; margin-bottom: 8px; line-height: 1.7; }
-  .dialog label { display: block; font-size: 12px; color: #8b95a5; margin: 10px 0 4px; }
-  .dialog input { width: 100%; background: #0e1116; border: 1px solid #2a323f;
-    border-radius: 6px; color: #d7dde6; padding: 7px 10px; font-size: 13px;
+  .dialog { background: #ffffff; border: 1px solid #e4e7ec; border-radius: 12px;
+    padding: 20px 22px; width: 500px; box-shadow: 0 16px 48px rgba(16,24,40,.18); }
+  .dialog h3 { font-size: 15px; color: #111827; margin-bottom: 4px; }
+  .dialog h3 code { color: #2563eb; font-size: 14px; }
+  .dlg-note { font-size: 12px; color: #8a93a3; margin-bottom: 8px; line-height: 1.7; }
+  .dialog label { display: block; font-size: 12px; color: #5c6675; margin: 10px 0 4px; }
+  .dialog input { width: 100%; background: #ffffff; border: 1px solid #d0d5dd;
+    border-radius: 6px; color: #1f2733; padding: 7px 10px; font-size: 13px;
     font-family: ui-monospace, Menlo, monospace; }
-  .dialog input:focus { outline: none; border-color: #245743; }
+  .dialog input:focus { outline: none; border-color: #2563eb; }
   .dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; }
   .dialog .actions button { padding: 6px 18px; font-size: 13px; }
   .toast { position: fixed; left: 50%; bottom: 30px; transform: translateX(-50%);
-    background: #12241f; border: 1px solid #245743; color: #5eead4;
+    background: #111827; border: 1px solid #111827; color: #f4f6f9;
     padding: 10px 18px; border-radius: 10px; font-size: 13px; z-index: 70;
     max-width: 80vw; }
-  .toast.err { background: #2a1414; border-color: #5c2323; color: #ef7d7d; }
+  .toast.err { background: #7f1d1d; border-color: #7f1d1d; color: #fecaca; }
   .ctl { display: flex; align-items: center; gap: 6px; }
   .ctl select, .ctl input {
-    background: #0e1116; border: 1px solid #2a323f; border-radius: 6px;
-    color: #d7dde6; padding: 4px 8px; font-size: 12px;
+    background: #ffffff; border: 1px solid #d0d5dd; border-radius: 6px;
+    color: #1f2733; padding: 4px 8px; font-size: 12px;
     font-family: ui-monospace, Menlo, monospace;
   }
   .ctl select { max-width: 230px; }
   .ctl input { width: 110px; }
-  .ctl select:focus, .ctl input:focus { outline: none; border-color: #245743; }
+  .ctl select:focus, .ctl input:focus { outline: none; border-color: #2563eb; }
   .tabs { display: flex; gap: 6px; padding: 0 8px 12px; }
-  .tab { background: transparent; border: 1px solid #2a323f; color: #8b95a5;
-    border-radius: 6px; padding: 3px 14px; font-size: 12.5px; cursor: pointer; }
-  .tab.active { background: #173229; border-color: #245743; color: #5eead4; }
+  .tab { background: transparent; border: 1px solid #e4e7ec; color: #5c6675;
+    border-radius: 6px; padding: 3px 14px; font-size: 12.5px; cursor: pointer; font-family: inherit; }
+  .tab.active { background: #eef3ff; border-color: #c9d9ff; color: #2563eb; }
   .q-row { display: flex; gap: 8px; margin-bottom: 14px; }
-  .q-row input { flex: 1; background: #0e1116; border: 1px solid #2a323f; border-radius: 7px;
-    color: #d7dde6; padding: 8px 12px; font-size: 13px; }
-  .q-row input:focus { outline: none; border-color: #245743; }
-  .q-row textarea { flex: 1; background: #0e1116; border: 1px solid #2a323f; border-radius: 7px;
-    color: #d7dde6; padding: 8px 12px; font-size: 13px; resize: vertical; min-height: 66px;
+  .q-row input { flex: 1; background: #ffffff; border: 1px solid #d0d5dd; border-radius: 7px;
+    color: #1f2733; padding: 8px 12px; font-size: 13px; }
+  .q-row input:focus { outline: none; border-color: #2563eb; }
+  .q-row textarea { flex: 1; background: #ffffff; border: 1px solid #d0d5dd; border-radius: 7px;
+    color: #1f2733; padding: 8px 12px; font-size: 13px; resize: vertical; min-height: 66px;
     font-family: inherit; line-height: 1.55; }
-  .q-row textarea:focus { outline: none; border-color: #245743; }
+  .q-row textarea:focus { outline: none; border-color: #2563eb; }
   .q-modes { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
-  .q-modes .hint-dim { color: #5b6472; font-size: 11.5px; margin-left: 8px; }
+  .q-modes .hint-dim { color: #949daa; font-size: 11.5px; margin-left: 8px; }
   #q-submodes { margin-bottom: 8px; }
   #q-submodes .tab { padding: 2px 10px; font-size: 11.5px; }
-  .q-sub { font-size: 12px; letter-spacing: 2px; color: #8b95a5; margin: 16px 0 8px; }
+  .q-sub { font-size: 12px; letter-spacing: 2px; color: #949daa; margin: 16px 0 8px; }
   .chip { display: inline-block; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px;
-    color: #f2d38b; background: #241d10; border: 1px solid #57431f; border-radius: 99px;
+    color: #4a3f19; background: #faf3e3; border: 1px solid #e4d3a7; border-radius: 99px;
     padding: 1px 10px; margin: 0 6px 6px 0; }
-  .fast-badge { display: inline-block; font-size: 11px; color: #5eead4;
-    background: #173229; border: 1px solid #245743; border-radius: 99px;
+  .fast-badge { display: inline-block; font-size: 11px; color: #2563eb;
+    background: #eef3ff; border: 1px solid #c9d9ff; border-radius: 99px;
     padding: 1px 10px; margin-left: 8px; letter-spacing: 0; }
-  .grow-card { background: #12241f; border: 1px solid #245743; border-radius: 10px;
-    padding: 10px 14px; margin: 8px 0 2px; font-size: 12.5px; color: #b7e7d4; }
-  .grow-card .grow-gen { float: right; font-size: 11px; color: #5eead4;
+  .grow-card { background: #f2fbf5; border: 1px solid #b5e3c6; border-radius: 10px;
+    padding: 10px 14px; margin: 8px 0 2px; font-size: 12.5px; color: #14532d; }
+  .grow-card .grow-gen { float: right; font-size: 11px; color: #158a4c;
     font-family: ui-monospace, Menlo, monospace; letter-spacing: 0; }
   .grow-branch { margin-top: 6px; }
-  .grow-p { font-size: 11px; color: #5eead4; margin-left: 4px;
+  .grow-p { font-size: 11px; color: #158a4c; margin-left: 4px;
     font-family: ui-monospace, Menlo, monospace; }
-  .grow-yes { font-size: 11.5px; color: #8b95a5; margin-top: 3px; }
-  .grow-fail { background: #16181d; border-color: #2a323f; color: #8b95a5; }
-  .q-rank { background: #12161d; border: 1px solid #232a36; border-radius: 10px;
+  .grow-yes { font-size: 11.5px; color: #5c6675; margin-top: 3px; }
+  .grow-fail { background: #f7f8fa; border-color: #e4e7ec; color: #5c6675; }
+  .q-rank { background: #ffffff; border: 1px solid #e4e7ec; border-radius: 10px;
     padding: 11px 14px; margin-bottom: 8px; display: flex; gap: 12px; align-items: flex-start; }
   .q-score { font-family: ui-monospace, Menlo, monospace; font-size: 15px; font-weight: 700;
-    color: #5eead4; background: #12241f; border: 1px solid #245743; border-radius: 8px;
+    color: #2563eb; background: #eef3ff; border: 1px solid #c9d9ff; border-radius: 8px;
     min-width: 34px; text-align: center; padding: 2px 6px; flex-shrink: 0; }
-  .q-meta { font-size: 11px; color: #8b95a5; margin-top: 5px;
+  .q-meta { font-size: 11px; color: #8a93a3; margin-top: 5px;
     font-family: ui-monospace, Menlo, monospace; }
-  .q-step { font-size: 12px; color: #8b95a5; font-family: ui-monospace, Menlo, monospace;
-    padding: 3px 0; border-bottom: 1px dashed #1d2430; }
-  .q-step b { color: #5eead4; font-weight: 600; }
-  .dim { color: #5b6472; }
+  .q-step { font-size: 12px; color: #8a93a3; font-family: ui-monospace, Menlo, monospace;
+    padding: 3px 0; border-bottom: 1px dashed #e4e7ec; }
+  .q-step b { color: #2563eb; font-weight: 600; }
+  .dim { color: #949daa; }
   details.judge { margin-top: 14px; }
-  details.judge summary { cursor: pointer; font-size: 12px; color: #8b95a5; }
-  .q-none { color: #5b6472; font-size: 13px; }
-  .hstats { margin-left: auto; display: flex; align-items: center; gap: 12px; }
-  .gate-lb { font-size: 12px; color: #8b95a5; display: flex; align-items: center; gap: 5px; }
-  .gate-lb input { width: 66px; background: #0e1116; border: 1px solid #2a323f;
-    border-radius: 6px; color: #5eead4; padding: 3px 6px; font-size: 12px; text-align: center;
-    font-family: ui-monospace, Menlo, monospace; }
-  .gate-lb input:focus { outline: none; border-color: #245743; }
-  .btn.danger { background: #2a1414; border-color: #5c2323; color: #ef7d7d; }
-  .btn.danger:hover { border-color: #7c3030; color: #ff9b9b; }
-  #growthToggle { font-size: 13px; padding: 3px 9px; }
-  #growthToggle.growth-on { color: #5eead4; border-color: #245743; background: #173229; }
-  #growthModel { max-width: 150px; }
-  #traceToggle.growth-on { color: #5eead4; border-color: #245743; background: #173229; }
-  #qprogToggle.growth-on { color: #5eead4; border-color: #245743; background: #173229; }
+  details.judge summary { cursor: pointer; font-size: 12px; color: #5c6675; }
+  .q-none { color: #949daa; font-size: 13px; }
+  .btn.danger { background: #ffffff; border-color: #f1b3b0; color: #d92d20; }
+  .btn.danger:hover { border-color: #d92d20; color: #b42318; background: #fdf4f4; }
+  #growthModel { max-width: 240px; }
 
-  /* ── 参数控制台（⚙）：params-doc.json 渲染 + 悬停显示作用 + 写回 semquest.properties 热载 ── */
-  #paramsPanel { width: 720px; max-width: 92vw; }
-  #paramsPanel .p-scroll { max-height: 66vh; overflow: auto; margin: 12px -6px 0; padding: 0 6px; }
+  /* ── 设置弹窗（参数/提示词/开关）：params-doc.json 渲染 + 悬停显示作用 + 写回 semquest.properties 热载 ── */
+  #settingsPanel { width: 720px; max-width: 92vw; }
+  #settingsPanel .p-scroll { max-height: 50vh; overflow: auto; margin: 12px -6px 0; padding: 0 6px; }
   .p-group { margin-bottom: 14px; }
-  .p-group-title { font-size: 12px; letter-spacing: 2px; color: #5eead4; padding: 6px 2px 4px;
-    border-bottom: 1px dashed #232a36; margin-bottom: 4px; }
+  .p-group-title { font-size: 12px; letter-spacing: 2px; color: #2563eb; padding: 6px 2px 4px;
+    border-bottom: 1px dashed #e4e7ec; margin-bottom: 4px; }
   .p-item { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 7px; }
-  .p-item:hover { background: #1a212c; }
-  .p-item .p-label { font-size: 13px; color: #c9d2de; flex-shrink: 0; }
-  .p-item .p-key { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #5b6472;
+  .p-item:hover { background: #f4f6f9; }
+  .p-item .p-label { font-size: 13px; color: #1f2733; flex-shrink: 0; }
+  .p-item .p-key { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #949daa;
     flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .p-item input[type=number], .p-item input[type=text] { width: 130px; background: #0e1116;
-    border: 1px solid #2a323f; border-radius: 6px; color: #5eead4; padding: 3px 8px; font-size: 12px;
+  .p-item input[type=number], .p-item input[type=text] { width: 130px; background: #ffffff;
+    border: 1px solid #d0d5dd; border-radius: 6px; color: #1f2733; padding: 3px 8px; font-size: 12px;
     font-family: ui-monospace, Menlo, monospace; text-align: right; }
-  .p-item input:focus, .p-item select:focus { outline: none; border-color: #245743; }
+  .p-item input:focus, .p-item select:focus { outline: none; border-color: #2563eb; }
   .p-item input:disabled { opacity: .45; }
-  .p-item select { background: #0e1116; border: 1px solid #2a323f; border-radius: 6px;
-    color: #5eead4; padding: 3px 8px; font-size: 12px; font-family: ui-monospace, Menlo, monospace; }
-  .p-item .p-changed { color: #e8b64c; font-size: 12px; flex-shrink: 0; }
+  .p-item select { background: #ffffff; border: 1px solid #d0d5dd; border-radius: 6px;
+    color: #1f2733; padding: 3px 8px; font-size: 12px; font-family: ui-monospace, Menlo, monospace; }
+  .p-item .p-changed { color: #b45309; font-size: 12px; flex-shrink: 0; }
   .p-tag { font-size: 10px; padding: 0 6px; border-radius: 99px; border: 1px solid; flex-shrink: 0; }
-  .p-tag.hot { color: #5eead4; border-color: #245743; }
-  .p-tag.lock { color: #8b95a5; border-color: #2a323f; }
+  .p-tag.hot { color: #2563eb; border-color: #c9d9ff; }
+  .p-tag.lock { color: #949daa; border-color: #e4e7ec; }
   .p-foot { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
-  .p-foot .p-note { font-size: 11.5px; color: #8b95a5; flex: 1; line-height: 1.6; }
-  /* 控制台页签（参数/提示词共用 ⚙ 面板骨架）+ 提示词折叠编辑行 */
+  .p-foot .p-note { font-size: 11.5px; color: #8a93a3; flex: 1; line-height: 1.6; }
+  /* 设置弹窗内页签（参数/提示词共用骨架）+ 提示词折叠编辑行 */
   .p-tabs { display: flex; gap: 8px; margin-bottom: 10px; }
   .p-tab { font-size: 12.5px; padding: 3px 14px; }
-  .p-tab.active { color: #5eead4; border-color: #245743; background: #173229; }
-  details.pr-item { display: block; border: 1px solid #1c2a3a; border-radius: 8px; margin-bottom: 8px; background: #0b1622; }
-  details.pr-item[open] { border-color: #245743; }
+  .p-tab.active { color: #2563eb; border-color: #c9d9ff; background: #eef3ff; }
+  details.pr-item { display: block; border: 1px solid #e4e7ec; border-radius: 8px; margin-bottom: 8px; background: #ffffff; }
+  details.pr-item[open] { border-color: #c9d9ff; }
   .pr-sum { display: flex; align-items: center; gap: 10px; padding: 7px 10px; cursor: pointer; user-select: none; list-style: none; }
   .pr-sum::-webkit-details-marker { display: none; }
-  .pr-sum:hover { background: #131c28; border-radius: 8px; }
-  .pr-sum .p-label { font-size: 13px; color: #c9d2de; flex-shrink: 0; }
-  .pr-sum .p-key { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #5b6472; flex: 1;
+  .pr-sum:hover { background: #f4f6f9; border-radius: 8px; }
+  .pr-sum .p-label { font-size: 13px; color: #1f2733; flex-shrink: 0; }
+  .pr-sum .p-key { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #949daa; flex: 1;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .pr-chars { font-size: 11px; color: #5b6472; flex-shrink: 0; }
-  .pr-missing { font-size: 11px; color: #ef7d7d; flex-shrink: 0; }
+  .pr-chars { font-size: 11px; color: #949daa; flex-shrink: 0; }
+  .pr-missing { font-size: 11px; color: #d92d20; flex-shrink: 0; }
   .pr-edit { padding: 0 10px 10px; }
-  .pr-edit textarea { width: 100%; box-sizing: border-box; min-height: 150px; background: #060d16;
-    border: 1px solid #1c2a3a; border-radius: 6px; color: #cbe6e0; padding: 8px; resize: vertical;
+  .pr-edit textarea { width: 100%; box-sizing: border-box; min-height: 150px; background: #fbfcfe;
+    border: 1px solid #e4e7ec; border-radius: 6px; color: #1f2733; padding: 8px; resize: vertical;
     font: 12px/1.6 ui-monospace, Menlo, monospace; }
-  .pr-edit textarea:focus { outline: none; border-color: #245743; }
+  .pr-edit textarea:focus { outline: none; border-color: #2563eb; }
 
-  /* ── 主语表面板（DESIGN-subject-node §10 ⑤：画像编辑 + 别名增删 + 承载节点跳转；别名 chips 复用全局 .chip）── */
+  /* ── 主语表面板（画像编辑 + 别名增删 + 承载节点跳转；别名 chips 复用全局 .chip）── */
   #tab-subjects { flex: 1; overflow: auto; padding: 0 12px 16px; }
-  .subj-card { background: #141a22; border: 1px solid #2a323f; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+  .subj-card { background: #ffffff; border: 1px solid #e4e7ec; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
   .subj-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
-  .subj-head b { color: #5eead4; font-size: 14px; }
-  .subj-meta { color: #8b95a5; font-size: 11.5px; }
+  .subj-head b { color: #111827; font-size: 14px; }
+  .subj-meta { color: #8a93a3; font-size: 11.5px; }
   .subj-aliases { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 6px; }
-  .subj-aliases .alias-x { cursor: pointer; color: #f87171; font-weight: bold; padding: 0 2px; }
-  .subj-aliases .alias-in { background: transparent; border: 1px dashed #2a323f; border-radius: 10px; color: #c3cddc; font-size: 11.5px; padding: 1px 8px; }
-  .subj-profile { width: 100%; box-sizing: border-box; background: #0e1319; border: 1px solid #2a323f; border-radius: 6px; color: #e3eaf3; font-size: 12.5px; line-height: 1.5; padding: 6px 8px; resize: vertical; }
-  .subj-foot { color: #8b95a5; font-size: 11.5px; margin-top: 6px; }
-  .subj-node { color: #7cb3ff; cursor: pointer; text-decoration: underline; }
+  .subj-aliases .alias-x { cursor: pointer; color: #d92d20; font-weight: bold; padding: 0 2px; }
+  .subj-aliases .alias-in { background: transparent; border: 1px dashed #d0d5dd; border-radius: 10px; color: #3c4657; font-size: 11.5px; padding: 1px 8px; }
+  .subj-profile { width: 100%; box-sizing: border-box; background: #fbfcfe; border: 1px solid #e4e7ec; border-radius: 6px; color: #1f2733; font-size: 12.5px; line-height: 1.5; padding: 6px 8px; resize: vertical; }
+  .subj-foot { color: #8a93a3; font-size: 11.5px; margin-top: 6px; }
+  .subj-node { color: #2563eb; cursor: pointer; text-decoration: underline; }
   .subj-actions { margin-top: 6px; }
-  .subj-actions button { background: #173229; border: 1px solid #245743; color: #5eead4; border-radius: 6px; padding: 2px 12px; font-size: 12px; cursor: pointer; }
-  .subj-actions button.subj-del { background: #2a1414; border-color: #572525; color: #ef7d7d; margin-left: 8px; }
-  .subj-actions button.subj-del:hover { background: #3a1a1a; }
-  button.subj-zone { background: #17253a; border: 1px solid #24406b; color: #7cb3ef; border-radius: 6px; padding: 3px 14px; font-size: 12px; cursor: pointer; }
-  button.subj-zone:hover { background: #1e3050; }
-
-  /* ── 树视图节点种类区分：◆根/分支（绿）◇承接叶（金）◇兜底（暗金）主语chip（紫）── */
-  .node.root > .row > .icon { color: #b48cff; }
-  .node.root > .row > .name { color: #cdb2ff; font-weight: 700; }
-  .node.other > .row > .name { color: #a08c64; }
-  .subj-chip { font-size: 10px; padding: 0 6px; border-radius: 99px; background: #1f1a2e;
-    color: #b48cff; border: 1px solid #4a3a6b; white-space: nowrap; flex-shrink: 0; }
-  .subj-inline { margin-left: auto; max-width: 38%; font-size: 11.5px; color: #9d8fd0;
+  .subj-actions button { background: #ffffff; border: 1px solid #d0d5dd; color: #3c4657; border-radius: 6px; padding: 2px 12px; font-size: 12px; cursor: pointer; }
+  .subj-actions button:hover { background: #f4f6f9; }
+  .subj-actions button.subj-del { background: #ffffff; border-color: #f1b3b0; color: #d92d20; margin-left: 8px; }
+  .subj-actions button.subj-del:hover { background: #fdf4f4; }
+  button.subj-zone { background: #ffffff; border: 1px solid #d0d5dd; color: #2563eb; border-radius: 6px; padding: 3px 14px; font-size: 12px; cursor: pointer; }
+  button.subj-zone:hover { background: #f5f8ff; }
+  
+  /* ── 树视图节点种类：◆根/分支（紫）◇承接叶（金）◇兜底（暗金）主语chip（淡紫）── */
+  .node.root > .row > .icon { color: #6d5bd0; }
+  .node.root > .row > .name { color: #4c3ea8; font-weight: 700; }
+  .node.other > .row > .name { color: #8a6b1f; }
+  .subj-chip { font-size: 10px; padding: 0 6px; border-radius: 99px; background: #f3f0fb;
+    color: #6d5bd0; border: 1px solid #d8d0f0; white-space: nowrap; flex-shrink: 0; }
+  .subj-inline { margin-left: auto; max-width: 38%; font-size: 11.5px; color: #8d81c0;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
   .subj-inline.open { white-space: normal; overflow: visible; text-overflow: clip; }
-  .legend { font-size: 11px; color: #5b6472; padding: 0 8px 10px; }
-  .d-subj { background: #171322; border: 1px solid #3d3057; border-radius: 8px; padding: 8px 12px; margin: 10px 0; }
-  .d-subj .subj-meta { margin-left: 8px; color: #8b95a5; font-size: 11.5px; }
-  .d-subj-prof { margin-top: 6px; font-size: 12.5px; line-height: 1.6; color: #c3b8e8; white-space: pre-wrap; }
+  .subj-own { margin-left: auto; font-size: 11px; color: #949daa; white-space: nowrap;
+    flex-shrink: 0; cursor: pointer; }
+  .subj-own:hover { color: #6d5bd0; }
+  .subj-own-prof { margin: 4px 12px 4px 18px; padding: 6px 10px; background: #f8f7fc;
+    border: 1px solid #e2dcf4; border-radius: 8px; font-size: 11.5px; color: #6d5bd0;
+    line-height: 1.7; white-space: pre-wrap; }
+  .d-subj details.judge { margin-top: 8px; }
+  .d-subj details.judge summary { color: #8d81c0; }
+  .legend { font-size: 11px; color: #949daa; padding: 0 8px 10px; }
+  .d-subj { background: #f9f8fd; border: 1px solid #d8d0f0; border-radius: 8px; padding: 8px 12px; margin: 10px 0; }
+  .d-subj .subj-meta { margin-left: 8px; color: #8a93a3; font-size: 11.5px; }
+  .d-subj-prof { margin-top: 6px; font-size: 12.5px; line-height: 1.6; color: #4c3ea8; white-space: pre-wrap; }
   
   /* ── 动作流页签（🔎 追踪开关开启后：按请求分组的会话列表 + 单开弹层看完整动作流）── */
   #tab-trace { flex: 1; overflow: auto; padding: 0 12px 16px; }
-  .trace-hint { font-size: 12px; color: #8b95a5; line-height: 1.7; margin-bottom: 10px; }
+  .trace-hint { font-size: 12px; color: #8a93a3; line-height: 1.7; margin-bottom: 10px; }
   .trace-row { display: flex; align-items: baseline; gap: 6px; padding: 6px 8px;
-    border-bottom: 1px solid #1d242f; font-size: 12.5px; }
+    border-bottom: 1px solid #eef0f4; font-size: 12.5px; }
   .trace-row .tr-ic { flex: none; }
-  .trace-row .tr-ts { flex: none; color: #6b7688; font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
-  .trace-row .tr-title { flex: 1; color: #c6cdd8; word-break: break-all; }
-  .trace-row .tr-ms { flex: none; color: #6b7688; font-size: 11px; font-family: ui-monospace, Menlo, monospace; }
+  .trace-row .tr-ts { flex: none; color: #949daa; font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
+  .trace-row .tr-title { flex: 1; color: #1f2733; word-break: break-all; }
+  .trace-row .tr-ms { flex: none; color: #949daa; font-size: 11px; font-family: ui-monospace, Menlo, monospace; }
   .trace-row .tr-detail { flex: none; padding: 1px 8px; font-size: 11.5px; }
   /* 会话行（一请求一动作流）：可点开看该请求完整动作流 */
   .trace-sess { display: flex; align-items: baseline; gap: 8px; padding: 8px 10px;
-    border: 1px solid #1d242f; border-radius: 8px; margin-bottom: 6px; font-size: 12.5px;
+    border: 1px solid #e4e7ec; border-radius: 8px; margin-bottom: 6px; font-size: 12.5px;
     cursor: pointer; }
-  .trace-sess:hover { border-color: #245743; background: #10141b; }
+  .trace-sess:hover { border-color: #c9d9ff; background: #f7f9fe; }
   .trace-sess .tr-ic { flex: none; }
-  .trace-sess .tr-act { flex: none; color: #5eead4; font-family: ui-monospace, Menlo, monospace;
-    font-size: 11px; padding: 1px 7px; border: 1px solid #23303c; border-radius: 9px; }
-  .trace-sess .tr-title { flex: 1; color: #c6cdd8; word-break: break-all; }
-  .trace-sess .tr-ts, .trace-sess .tr-cnt { flex: none; color: #6b7688; font-size: 11px;
+  .trace-sess .tr-act { flex: none; color: #2563eb; font-family: ui-monospace, Menlo, monospace;
+    font-size: 11px; padding: 1px 7px; border: 1px solid #c9d9ff; border-radius: 9px; background: #eef3ff; }
+  .trace-sess .tr-title { flex: 1; color: #1f2733; word-break: break-all; }
+  .trace-sess .tr-ts, .trace-sess .tr-cnt { flex: none; color: #949daa; font-size: 11px;
     font-family: ui-monospace, Menlo, monospace; }
   .trace-dlg { width: 680px; max-width: 92vw; max-height: 86vh; overflow-y: auto; }   /* 内容多时弹层内滚动，不超出屏幕 */
-  .tr-tok { flex: none; color: #e0b56a; font-family: ui-monospace, Menlo, monospace;
-    font-size: 11px; padding: 1px 7px; border: 1px solid #3d3320; border-radius: 9px; }   /* token 徽章 */
-  .trace-dlg .tr-meta { font-size: 11.5px; color: #6b7688; font-family: ui-monospace, Menlo, monospace; margin-bottom: 10px; }
-  .trace-dlg h4 { font-size: 12.5px; color: #8b95a5; margin: 12px 0 6px; }
-  .trace-dlg pre.tr-json { background: #0e1116; border: 1px solid #2a323f; border-radius: 6px;
-    color: #a8d5c2; padding: 10px 12px; font-size: 11.5px; line-height: 1.55;
+  .tr-tok { flex: none; color: #8a6b1f; font-family: ui-monospace, Menlo, monospace;
+    font-size: 11px; padding: 1px 7px; border: 1px solid #e4d3a7; border-radius: 9px; background: #faf3e3; }   /* token 徽章 */
+  .trace-dlg .tr-meta { font-size: 11.5px; color: #949daa; font-family: ui-monospace, Menlo, monospace; margin-bottom: 10px; }
+  .trace-dlg h4 { font-size: 12.5px; color: #5c6675; margin: 12px 0 6px; }
+  .trace-dlg pre.tr-json { background: #f7f8fa; border: 1px solid #e4e7ec; border-radius: 6px;
+    color: #1f2733; padding: 10px 12px; font-size: 11.5px; line-height: 1.55;
     max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-all;
     font-family: ui-monospace, Menlo, monospace; }
   .trace-dlg details { margin-top: 8px; }
-  .trace-dlg summary { cursor: pointer; font-size: 12.5px; color: #5eead4; margin-bottom: 6px; }
-  .trace-more { text-align: center; padding: 8px 0 2px; color: #5eead4; font-size: 12.5px;
-    cursor: pointer; border-top: 1px dashed #2a323f; margin-top: 6px; }
-  .trace-more:hover { color: #7cf0dc; }
+  .trace-dlg summary { cursor: pointer; font-size: 12.5px; color: #2563eb; margin-bottom: 6px; }
+  .trace-more { text-align: center; padding: 8px 0 2px; color: #2563eb; font-size: 12.5px;
+    cursor: pointer; border-top: 1px dashed #e4e7ec; margin-top: 6px; }
+  .trace-more:hover { color: #1d4fd8; }
   .tr-rb { flex: none; font-size: 11.5px; padding: 2px 9px; }
-  .rb-badge { flex: none; font-size: 11px; color: #e8b64c; border: 1px solid #4a3b1c; border-radius: 9px; padding: 1px 8px; }
+  .rb-badge { flex: none; font-size: 11px; color: #8a6b1f; border: 1px solid #e4d3a7; border-radius: 9px; padding: 1px 8px; background: #faf3e3; }
 
   /* 节点详情维度分（0~5 三位小数 + 进度条） */
   .d-dim { display: flex; align-items: center; gap: 8px; margin: 8px 0 2px; font-size: 12px; }
-  .d-dim .dim-tag { color: #8b95a5; }
-  .d-dim .dim-val { color: #5eead4; font-family: ui-monospace, Menlo, monospace; }
-  .d-dim .dim-bar { flex: none; width: 120px; height: 6px; background: #1d242f; border-radius: 3px; overflow: hidden; }
-  .d-dim .dim-fill { display: block; height: 100%; background: linear-gradient(90deg, #f2d38b, #5eead4); border-radius: 3px; }
-  .dim-mini { flex: none; color: #5eead4; font-size: 11px; font-family: ui-monospace, Menlo, monospace;
-    padding: 1px 7px; border: 1px solid #23303c; border-radius: 9px; }
+  .d-dim .dim-tag { color: #8a93a3; }
+  .d-dim .dim-val { color: #2563eb; font-family: ui-monospace, Menlo, monospace; }
+  .d-dim .dim-bar { flex: none; width: 120px; height: 6px; background: #eef0f4; border-radius: 3px; overflow: hidden; }
+  .d-dim .dim-fill { display: block; height: 100%; background: linear-gradient(90deg, #b9cef7, #2563eb); border-radius: 3px; }
+  .dim-mini { flex: none; color: #2563eb; font-size: 11px; font-family: ui-monospace, Menlo, monospace;
+    padding: 1px 7px; border: 1px solid #c9d9ff; border-radius: 9px; }
 
   /* 节点详情本层相关度（期望分 0~2 + 三档徽标） */
   .mx-head { display: flex; align-items: baseline; gap: 8px; margin: 14px 0 6px;
-    font-size: 12px; color: #8b95a5; border-top: 1px dashed #2a323f; padding-top: 12px; }
+    font-size: 12px; color: #8a93a3; border-top: 1px dashed #e4e7ec; padding-top: 12px; }
   .mx-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 12.5px; }
-  .mx-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #c9d2de; }
+  .mx-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #1f2733; }
   .mx-row .mx-score { flex: none; width: 36px; text-align: right; font-family: ui-monospace, Menlo, monospace; }
-  .mx-row .mx-bar { flex: none; width: 90px; height: 5px; background: #1d242f; border-radius: 3px; overflow: hidden; }
+  .mx-row .mx-bar { flex: none; width: 90px; height: 5px; background: #eef0f4; border-radius: 3px; overflow: hidden; }
   .mx-row .mx-fill { display: block; height: 100%; border-radius: 3px; }
-  .mx-tag { flex: none; font-size: 10.5px; padding: 1px 7px; border-radius: 9px; border: 1px solid #23303c; }
-  .mx-tag.s { color: #5eead4; }
-  .mx-tag.w { color: #e8b64c; }
-  .mx-tag.f { color: #6b7688; }
-  .mx-tag.n { color: #4a5568; border-style: dashed; }
-  .mx-off { font-size: 11.5px; color: #5b6472; margin: 4px 0 0; }
+  .mx-tag { flex: none; font-size: 10.5px; padding: 1px 7px; border-radius: 9px; border: 1px solid #c9d9ff; }
+  .mx-tag.s { color: #2563eb; }
+  .mx-tag.w { color: #b45309; }
+  .mx-tag.f { color: #949daa; }
+  .mx-tag.n { color: #b4bcc8; border-style: dashed; }
+  .mx-off { font-size: 11.5px; color: #949daa; margin: 4px 0 0; }
   details.judge .mx-row { padding-left: 10px; }
 
-  /* ── 开始页（全部表）────────────────────────────────────────── */
-  #startView { flex: 1; overflow: auto; padding: 22px 28px 60px; }
-  .start-sub { font-size: 12px; letter-spacing: 2px; color: #8b95a5; margin-bottom: 14px; }
-  .newtbl { background: #12161d; border: 1px solid #232a36; border-radius: 12px;
-    padding: 16px 18px; margin-bottom: 24px; }
-  .newtbl-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-  .newtbl input { background: #0e1116; border: 1px solid #2a323f; border-radius: 6px;
-    color: #d7dde6; padding: 7px 10px; font-size: 13px; }
-  .newtbl input:focus { outline: none; border-color: #245743; }
-  #nt-name { width: 230px; font-family: ui-monospace, Menlo, monospace; }
-  #nt-note { flex: 1; min-width: 200px; }
+  /* ── 主区空状态（未选表时）与新建表弹窗 ── */
+  #startView { flex: 1; overflow: auto; padding: 40px; }
+  .welcome { text-align: center; margin-top: 18vh; color: #949daa; }
+  .welcome h2 { font-size: 20px; color: #1f2733; font-weight: 700; margin-bottom: 12px; }
+  .welcome p { font-size: 13px; line-height: 2; }
+  #nt-name { width: 100%; font-family: ui-monospace, Menlo, monospace; }
+  #nt-note { width: 100%; }
   .mode-pick { display: flex; gap: 26px; margin: 12px 0 2px; }
   .mode-opt { display: flex; align-items: center; gap: 6px; font-size: 13px;
-    color: #c9d2de; cursor: pointer; }
-  .mode-opt input { accent-color: #5eead4; width: auto; }
-  .mode-desc { font-size: 11.5px; color: #5b6472; margin-top: 7px; line-height: 1.7; }
+    color: #1f2733; cursor: pointer; }
+  .mode-opt input { accent-color: #2563eb; width: auto; }
+  .mode-desc { font-size: 11.5px; color: #8a93a3; margin-top: 7px; line-height: 1.7; }
   .tip { display: inline-flex; width: 16px; height: 16px; border-radius: 50%;
-    border: 1px solid #2c3648; color: #8b95a5; font-size: 10.5px;
+    border: 1px solid #d0d5dd; color: #949daa; font-size: 10.5px;
     align-items: center; justify-content: center; cursor: help; position: relative; flex-shrink: 0; }
-  .tip:hover { color: #5eead4; border-color: #245743; }
+  .tip:hover { color: #2563eb; border-color: #2563eb; }
   .tip .tipbox { display: none; }
   .tip:hover .tipbox { display: block; position: absolute; bottom: 24px; left: 50%;
-    transform: translateX(-50%); width: 300px; background: #161b24;
-    border: 1px solid #2c3648; border-radius: 8px; padding: 9px 12px; color: #c9d2de;
+    transform: translateX(-50%); width: 300px; background: #ffffff;
+    border: 1px solid #e4e7ec; border-radius: 8px; padding: 9px 12px; color: #1f2733;
     font-size: 11.5px; line-height: 1.75; z-index: 80; text-align: left;
-    box-shadow: 0 8px 24px rgba(0,0,0,.5); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 12px; }
-  .card { background: #12161d; border: 1px solid #232a36; border-radius: 12px;
-    padding: 14px 16px; cursor: pointer; transition: border-color .15s, background .15s; }
-  .card:hover { border-color: #2c4a63; background: #141a23; }
-  .card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-  .card-name { font-size: 15px; font-weight: 700; color: #c9d2de;
-    font-family: ui-monospace, Menlo, monospace; overflow: hidden;
-    text-overflow: ellipsis; white-space: nowrap; }
+    box-shadow: 0 8px 24px rgba(16,24,40,.15); }
   .mode-tag { font-size: 10px; padding: 0 7px; border-radius: 99px;
     border: 1px solid; flex-shrink: 0; }
-  .mode-tag.noul { color: #5eead4; border-color: #245743; background: #173229; }
-  .mode-tag.choice { color: #e8b64c; border-color: #57431f; background: #3a2d1a; }
-  .card-note { font-size: 12px; color: #8b95a5; margin-top: 7px;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .card-foot { display: flex; align-items: center; gap: 10px; margin-top: 10px;
-    font-size: 11.5px; color: #5b6472; font-family: ui-monospace, Menlo, monospace; }
-  .card-edit, .card-del { margin-left: auto; background: transparent; border: none; color: #5b6472;
-    cursor: pointer; font-size: 12px; padding: 2px 6px; border-radius: 5px;
-    font-family: inherit; }
-  .card-del { margin-left: 0; }
-  .card-edit:hover { color: #5eead4; background: #12241f; }
-  .card-del:hover { color: #ef7d7d; background: #2a1414; }
-  .start-empty { color: #5b6472; text-align: center; margin-top: 12vh;
+  .mode-tag.noul { color: #2563eb; border-color: #c9d9ff; background: #eef3ff; }
+  .mode-tag.choice { color: #8a6b1f; border-color: #e4d3a7; background: #faf3e3; }
+  .start-empty { color: #949daa; text-align: center; margin-top: 16vh;
     font-size: 14px; line-height: 2.1; }
-  .start-empty span { font-size: 12px; color: #454e5c; }
+  .start-empty span { font-size: 12px; color: #c0c7d2; }
   /* 节点延伸进度条（后台串行拆细，水位/手动双触发共用） */
-  #extendBar { display: none; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid #232c3a; background: #141a24; }
-  .ext-track { flex: 0 0 220px; height: 6px; background: #232c3a; border-radius: 3px; overflow: hidden; }
-  .ext-fill { height: 100%; width: 0%; background: #2dd4a7; border-radius: 3px; transition: width .4s ease; }
-  .ext-txt { font-size: 12px; color: #8b98a9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #extendBar { display: none; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid #e4e7ec; background: #f7f8fa; }
+  .ext-track { flex: 0 0 220px; height: 6px; background: #e4e7ec; border-radius: 3px; overflow: hidden; }
+  .ext-fill { height: 100%; width: 0%; background: #2563eb; border-radius: 3px; transition: width .4s ease; }
+  .ext-txt { font-size: 12px; color: #5c6675; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* 树体维护条（回收/体检/重写/批量生长四步循环；常驻显示缓冲水位摘要） */
-  #maintBar { display: none; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid #232c3a; background: #10161f; }
+  #maintBar { display: none; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid #e4e7ec; background: #f7f8fa; }
   #maintBar .ext-track { flex: 0 0 180px; }
-  .maint-txt { flex: 1; font-size: 12px; color: #8b98a9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .maint-go { font-size: 12px; padding: 3px 10px; border-radius: 5px; border: 1px solid #2a3546; background: #141a24; color: #8fd4c0; cursor: pointer; white-space: nowrap; }
-  .maint-go:hover { background: #12241f; }
+  .maint-txt { flex: 1; font-size: 12px; color: #5c6675; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .maint-go { font-size: 12px; padding: 3px 10px; border-radius: 5px; border: 1px solid #d0d5dd; background: #ffffff; color: #2563eb; cursor: pointer; white-space: nowrap; }
+  .maint-go:hover { background: #f5f8ff; }
   .maint-go:disabled { opacity: .45; cursor: default; }
 </style>
 </head>
 <body>
-<header>
-  <button class="btn" id="backBtn" style="display:none" data-i18n="back.allTables">‹ 全部表</button>
-  <div class="title">问义树<span class="en">SemQuestTree</span></div>
+<header class="menubar">
+  <div class="brand">问义树<span class="en">SemQuestTree</span></div>
   <span class="tbl-name" id="tblName" style="display:none"></span>
   <span class="mode-tag" id="tblMode" style="display:none"></span>
-  <button class="btn" id="tblEdit" style="display:none" data-i18n-title="hdr.editTable">✎</button>
-  <div class="ctl">
-    <select id="provider" data-i18n-title="hdr.providerTitle">
-      <option value="jev">jev</option>
-      <option value="openrouter">openrouter</option>
-      <option value="bailian">百炼</option>
-      <option value="mock">mock</option>
-    </select>
-    <input id="modelFilter" data-i18n-ph="hdr.modelFilterPh" placeholder="筛模型…">
-    <select id="model" data-i18n-title="hdr.modelTitle"></select>
-    <button class="btn" id="growthToggle" style="display:none">🌱</button>
-    <select id="growthModel" style="display:none" data-i18n-title="hdr.growthModelTitle"></select>
-    <button class="btn" id="traceToggle" style="display:none" data-i18n-title="trace.offTitle">🔎</button>
-    <button class="btn" id="qprogToggle" title="等待进度圈开关">⏳</button>
-    <button class="btn" id="paramsBtn" title="参数/提示词控制台">⚙</button>
-  </div>
-  <div class="hstats">
-    <span id="stats"></span>
-    <label class="gate-lb" id="gateLb" style="display:none" title="">
-      <span id="gateLbTxt">门控</span>
-      <input id="addGate" type="number" min="0.05" max="1" step="0.05" value="0.5">
-      <input id="questGate" type="number" min="0.05" max="1" step="0.05" value="0.3">
-      <input id="choiceGate" type="number" min="0.05" max="1" step="0.05" value="0.6">
-    </label>
-    <button class="btn" id="langBtn" data-i18n-title="lang.title">EN</button>
+  <button class="tbl-edit" id="tblEdit" style="display:none" data-i18n="hdr.editTbl">改名</button>
+  <span class="stats" id="stats"></span>
+  <div class="menu-actions">
+    <button class="mbtn" id="traceNavBtn" disabled data-i18n="menu.trace">动作流</button>
+    <button class="mbtn" id="newTblBtn" data-i18n="menu.newTable">新建表</button>
+    <button class="mbtn" id="archiveBtn" data-i18n="menu.archive">存档</button>
+    <button class="mbtn" id="restoreBtn" data-i18n="menu.restore">读档</button>
+    <button class="mbtn" id="modelBtn" data-i18n="menu.model">模型</button>
+    <button class="mbtn" id="settingsBtn" data-i18n="menu.settings">设置</button>
+    <button class="mbtn" id="langBtn" data-i18n-title="lang.title">EN</button>
   </div>
 </header>
 <main>
-  <section id="startView" style="display:none">
-    <div class="start-sub" data-i18n="start.sub">全部表 · 一张表是一棵判据树</div>
-    <div class="newtbl">
-      <div class="newtbl-row">
-        <input id="nt-name" data-i18n-ph="nt.namePh" placeholder="表名（必填）">
-        <input id="nt-note" data-i18n-ph="nt.notePh" placeholder="备注（可选，显示在卡片上）">
-        <button class="btn primary" id="nt-go" data-i18n="nt.go">新建表</button>
+  <aside id="sidebar">
+    <div class="sb-title"><span data-i18n="sb.tables">表</span><span class="sb-count" id="sbCount"></span></div>
+    <div id="tableList"></div>
+  </aside>
+  <div id="contentArea">
+    <section id="startView" style="display:none">
+      <div id="startWelcome" class="welcome" style="display:none" data-i18n-html="start.welcome"><h2>问义树 · SemQuestTree</h2><p>在左侧选择一张表，或点右上角「新建表」</p><p><span>一张表是一棵判据树 · 新建时选 noul 多选 / choice 单选分支</span></p></div>
+      <div id="startEmpty" class="start-empty" style="display:none" data-i18n-html="start.empty">
+        还没有表<br>
+        <span>点右上角「新建表」：命名 + 选分支方式（noul 多选 / choice 单选）</span>
       </div>
-      <div class="mode-pick">
-        <label class="mode-opt">
-          <input type="radio" name="nt-mode" value="noul" checked> <span data-i18n="mode.noul">noul 多选分支</span>
-          <span class="tip">?<span class="tipbox" data-i18n-html="tip.noulBody"><b>noul · 多选分支 + 并发搜索</b><br>
-            每层把内容与各分支判据逐一比对（P(yes) 过门控），一份内容可同时命中多个分支；
-            检索时多路并发命中、按命中叶数排序。适合一条话术涉及多种诉求的场景。</span></span>
-        </label>
-        <label class="mode-opt">
-          <input type="radio" name="nt-mode" value="choice"> <span data-i18n="mode.choice">choice 单选分支</span>
-          <span class="tip">?<span class="tipbox" data-i18n-html="tip.choiceBody"><b>choice · 单选逐层下行</b><br>
-            每层一个问题，从全部选项（含兜底「以上都不符合」）中只挑一个胜出，沿单路径逐层下行；
-            胜出置信度低于采纳线（默认 0.6）落兜底。适合互斥分类场景。</span></span>
-        </label>
-      </div>
-      <div class="mode-desc" id="nt-mode-desc"></div>
-    </div>
-    <div id="tableGrid" class="grid"></div>
-    <div id="startEmpty" class="start-empty" style="display:none" data-i18n-html="start.empty">
-      还没有表<br>
-      <span>用上方表单新建一张：命名 + 选分支方式（noul 多选 / choice 单选）</span>
-    </div>
-  </section>
-  <section id="treePanel" style="display:none">
+    </section>
+    <section id="tableView" style="display:none">
+      <section id="treePanel">
     <div id="extendBar">
       <div class="ext-track"><div class="ext-fill" id="extendFill"></div></div>
       <span class="ext-txt" id="extendTxt"></span>
     </div>
     <div id="maintBar">
-      <div class="ext-track"><div class="ext-fill" id="maintFill" style="background:#e8b64c"></div></div>
+      <div class="ext-track"><div class="ext-fill" id="maintFill"></div></div>
       <span class="maint-txt" id="maintTxt"></span>
-      <button class="maint-go" id="maintGo" data-i18n="maint.go">🛠 立即维护</button>
+      <button class="maint-go" id="maintGo" data-i18n="maint.go">立即维护</button>
     </div>
     <div class="panel-head">
       <span class="hint" data-i18n="tree.hint">左键点节点看详情（内部节点同时展开/收起） · 右键加 / 改 / 删 / 延伸节点</span>
       <button class="btn" id="expandAll" data-i18n="tree.expandAll">全部展开</button>
       <button class="btn" id="clearAll" data-i18n="tree.clearAll">清空表</button>
     </div>
-    <div class="legend" data-i18n-html="tree.legend">◆ 根/分支判据　◇ 承接叶　<span class="tag">兜底</span>兜底叶　<span class="subj-chip">主语</span>主语节点（行右侧画像点击展开 / 收起）</div>
+    <div class="legend" data-i18n-html="tree.legend">◆ 根/分支判据　◇ 承接叶　<span class="tag">兜底</span>兜底叶　<span class="subj-chip">主语</span>主语节点 · 挂载行右侧「归属主语」点击展开画像</div>
     <div id="tree"><div class="loading" data-i18n="tree.loading">加载中…</div></div>
-  </section>
-  <section id="detailPanel" style="display:none">
+      </section>
+      <section id="detailPanel">
     <div class="tabs">
       <button class="tab active" data-tab="detail" data-i18n="tab.detail">节点详情</button>
       <button class="tab" data-tab="quest" data-i18n="tab.quest">控制台</button>
@@ -498,7 +474,7 @@
     </div>
     <div id="tab-trace" style="display:none">
       <div class="trace-hint" id="traceHint" data-i18n-html="trace.hint"></div>
-      <div id="traceEmpty" class="empty" data-i18n-html="trace.empty">暂无动作流<br><span>点开右上角 🔎 开关后，每次 add / quest / 生长请求产生一个独立动作流（按请求分组，文件存档），点开任一条可看该请求的完整动作流去追溯</span></div>
+      <div id="traceEmpty" class="empty" data-i18n-html="trace.empty">暂无动作流<br><span>在「设置」里打开动作追踪后，每次 add / quest / 生长请求产生一个独立动作流（按请求分组，文件存档），点开任一条可看该请求的完整动作流去追溯</span></div>
       <div id="traceList"></div>
     </div>
     <div id="tab-subjects" style="display:none"></div>
@@ -521,7 +497,9 @@
       </div>
       <div id="q-out"></div>
     </div>
-  </section>
+      </section>
+    </section>
+  </div>
 </main>
 <script>
   // ── 双语（zh/en）：localStorage('sq-lang') 持久化，右上角按钮切换 ──
@@ -531,41 +509,54 @@
       'app.titleShort': '问义树',
       'back.allTables': '‹ 全部表',
       'hdr.editTable': '修改表名 / 备注',
+      'menu.trace': '动作流', 'menu.newTable': '新建表', 'menu.model': '模型', 'menu.settings': '设置',
+      'menu.archive': '存档', 'menu.restore': '读档',
+      'hdr.editTbl': '改名', 'sb.tables': '表', 'dlg.close': '关闭',
+      'nt.title': '新建表', 'nt.dlgNote': '分支方式建表时定死，后续不可切换；备注可选。',
+      'arch.title': '存档', 'arch.note': '把当前全部表（结构与判据、落位内容、主语与增长记录）保存为一份快照，可随时在读档中恢复。',
+      'arch.nameLabel': '存档名称', 'arch.namePh': '自定义名称，留空用默认', 'arch.go': '保存存档', 'arch.defPrefix': '存档-',
+      'rst.title': '读档', 'rst.note': '选择存档，把全部表恢复到该时刻（当前状态将被覆盖）。',
+      'rst.empty': '当前未存档', 'rst.confirm': '恢复存档「{name}」将覆盖当前全部表，确认继续？',
+      'model.dlgTitle': '模型', 'model.dlgNote': '决策后端与判定模型（全局生效，对所有表）；生长模型只管写判据。',
+      'model.filterLabel': '筛选',
+      'set.title': '设置',
+      'set.growth': '自生长', 'set.growthHint': '落兜底时由生成模型当场长新枝收编（运行时热改，重启回配置值）',
+      'set.traceLog': '动作追踪', 'set.traceHint': '每个 add / quest / growth 请求产生独立动作流（存档 traces/，重启不丢）',
+      'set.qprog': '等待动态', 'set.qprogHint': '落位 / 检索等待期间轮询动作流，显示进度与事件',
+      'set.swTitle': '全局开关', 'set.on': '开', 'set.off': '关', 'set.global': '全局',
+      'set.tabParams': '参数', 'set.tabPrompts': '提示词',
+      'start.welcome': '<h2>问义树 · SemQuestTree</h2><p>在左侧选择一张表，或点右上角「新建表」</p><p><span>一张表是一棵判据树 · 新建时选 noul 多选 / choice 单选分支</span></p>',
       'hdr.providerTitle': '决策后端',
       'hdr.modelTitle': '决策模型',
-      'hdr.growthModelTitle': '生长生成模型（openrouter chat，只管写判据；判定模型用左侧）',
+      'hdr.growthModelTitle': '生长生成模型（openrouter chat，只管写判据）',
       'hdr.modelFilterPh': '筛模型…',
       'hdr.docs': '落位 {n} 条',
       'lang.title': '切换语言 / Switch language',
-      'gate.add': '落位', 'gate.quest': '检索', 'gate.choice': '采纳线',
-      'gate.addTitle': '落位门控 (0,1]：P≥此值收编入类（0.5 从严，宁落兜底不进错类）',
-      'gate.questTitle': '检索门控 (0,1]：P≥此值命中返回（0.3 从松，宁宽进不错过）',
-      'gate.choiceTitle': 'choice 采纳线 (0, 1]：单层胜出置信度低于此值落兜底',
       'start.sub': '全部表 · 一张表是一棵判据树',
       'nt.namePh': '表名（必填）', 'nt.notePh': '备注（可选，显示在卡片上）', 'nt.go': '新建表',
       'mode.noul': 'noul 多选分支', 'mode.choice': 'choice 单选分支',
       'tag.noul': 'noul 多选', 'tag.choice': 'choice 单选',
       'tag.otherNoul': '兜底', 'tag.otherChoice': '兜底选项', 'badge.docCount': '落位条数',
-      'tag.subject': '主语', 'tag.subjectTitle': '挂载主语（树行右侧画像文字可点击展开 / 收起）',
+      'tag.subject': '主语', 'tag.subjectTitle': '主语分区节点（挂载叶行右侧「归属主语」点击展开画像）',
       'tip.noulBody': '<b>noul · 多选分支 + 并发搜索</b><br>每层把内容与各分支判据逐一比对（P(yes) 过门控），一份内容可同时命中多个分支；检索时多路并发命中、按命中叶数排序。适合一条话术涉及多种诉求的场景。',
       'tip.choiceBody': '<b>choice · 单选逐层下行</b><br>每层一个问题，从全部选项（含兜底「以上都不符合」）中只挑一个胜出，沿单路径逐层下行；胜出置信度低于采纳线（默认 0.6）落兜底。适合互斥分类场景。',
       'modeDesc.noul': '多选：每层逐分支比对 P(yes) 过门控，一份内容可多枝落位，检索多路并发命中（判据叶 = 多标签）。',
       'modeDesc.choice': '单选：每层一个问题只挑一个胜出选项，沿单路径逐层下行；置信度低于采纳线落兜底（判据 = 选项）。',
       'card.noNote': '（无备注）', 'card.docs': '落位 {n} 条', 'card.edit': '改名 / 备注', 'card.del': '删表',
-      'start.empty': '还没有表<br><span>用上方表单新建一张：命名 + 选分支方式（noul 多选 / choice 单选）</span>',
+      'start.empty': '还没有表<br><span>点右上角「新建表」：命名 + 选分支方式（noul 多选 / choice 单选）</span>',
       'tree.hint': '左键点节点看详情（内部节点同时展开/收起） · 右键加 / 改 / 删 / 延伸节点',
-      'menu.extend': '🪴 延伸拆细（生成子类 · 后台执行）',
+      'menu.extend': '延伸拆细（生成子类 · 后台执行）',
       'extend.running': '正在延伸「{node}」第 {round}/{max} 轮',
       'extend.done': '「{node}」延伸完成：新枝 {kept} · 迁入 {moved} 条',
       'extend.gen': ' · 生成 {gen} tok',
       'extend.rolled': ' · 回滚 {n} 枝',
       'extend.error': '延伸「{node}」失败：',
-      'maint.go': '🛠 立即维护',
-      'maint.idle': '🛠 树体维护：缓冲 {buf} 条 · {over} 层超阈值{frozen}',
+      'maint.go': '立即维护',
+      'maint.idle': '树体维护：缓冲 {buf} 条 · {over} 层超阈值{frozen}',
       'maint.frozen': ' · ❄ {n} 处冻结',
-      'maint.running': '🛠 维护中 · 第 {round} 轮 · {current}',
-      'maint.done': '🛠 维护完成：回收 {rc} · 重写 {rw} · 生长 {gw} · 生成 {gen} tok · {result}',
-      'maint.error': '🛠 维护失败：{result}',
+      'maint.running': '维护中 · 第 {round} 轮 · {current}',
+      'maint.done': '维护完成：回收 {rc} · 重写 {rw} · 生长 {gw} · 生成 {gen} tok · {result}',
+      'maint.error': '维护失败：{result}',
       'toast.maintStarted': '已提交维护任务 — 后台执行，可继续其他操作',
       'toast.maintRunning': '维护任务进行中',
       'toast.maintFail': '触发维护失败',
@@ -574,16 +565,21 @@
       'toast.extendFail': '触发延伸失败',
       'tree.expandAll': '全部展开', 'tree.loading': '加载中…',
       'tree.clearAll': '清空表', 'tree.clearConfirm': '确认清空表？\n将删除全部节点、落位内容、主语与画像，仅保留空 ROOT。\n可在动作流页签回退本次清空。', 'tree.clearDone': '表已清空',
-      'tree.legend': '◆ 根/分支判据　◇ 承接叶　<span class="tag">兜底</span>兜底叶　<span class="subj-chip">主语</span>主语节点（行右侧画像点击展开 / 收起）',
+      'tree.legend': '◆ 根/分支判据　◇ 承接叶　<span class="tag">兜底</span>兜底叶　<span class="subj-chip">主语</span>主语节点 · 挂载行右侧「归属主语」点击展开画像',
       'tab.detail': '节点详情', 'tab.quest': '控制台', 'tab.trace': '动作流', 'tab.subjects': '主语表',
       'detail.empty': '点击左侧任意节点<br>展示该节点的路径、判据与落位数据（内部节点含子节点列表）<br><span>未点击不显示任何内容</span>',
       'detail.loading': '沿路径查询中…',
       'detail.subtreeDocs': '子树落位 {n} 条', 'detail.leafDocs': '{n} 条落位',
-      'detail.children': '子节点 · {n}', 'detail.docs': '落位数据', 'detail.noDocs': '（该叶暂无落位）',
+      'detail.children': '子节点 · {n}', 'detail.noDocs': '（该叶暂无落位）',
+      'detail.docsFold': '落位数据 · {n} 条（点击展开 / 收起）',
+      'detail.relMore': '展开其余 {n} 条（点击再查全量）',
+      'detail.childrenMore': '展开其余 {n} 个子节点（点击再查全量）',
+      'detail.subjProfFold': '主语画像（点击展开 / 收起）',
       'detail.subContent': '子树内容', 'detail.subContentN': '子树内容 · {n}',
       'detail.loadMore': '加载更多（共 {n} 条）',
       'detail.delDoc': '删除这条落位', 'detail.docDeleted': '已删除 {id}（摘自 {n} 个叶）',
       'detail.subjMeta': 'doc {docs} · 画像待消费 {pending}', 'subj.profHint': '点击展开 / 收起画像',
+            'subj.own': '归属主语：{s}',
       'subj.delConfirm': '确认删除主语「{name}」？画像与别名一并删除，挂载节点变为无主语，doc 归属记录同步移除。', 'subj.delDone': '主语已删除',
       'detail.docDelFail': '删除失败',
       'detail.otherNoul': '兜底叶不参与判定请求（无判据）——本层无真实判据过门时落位于此',
@@ -649,7 +645,7 @@
       'dlg.namePhNoul': '输入节点名', 'dlg.namePhChoice': '输入选项名',
       'dlg.addLabelNoul': '属性解释（语义域抽象描述）', 'dlg.addLabelChoice': '选项描述（可选；留空用选项名本身）',
       'dlg.addPhNoul': '描述该分支语义域覆盖的主题与表达（连贯描述句，禁名词列举）…', 'dlg.addPhChoice': '描述该选项涵盖的内容…',
-      'dlg.create': '创建', 'dlg.cancel': '取消', 'dlg.save': '保存',
+      'dlg.create': '创建', 'dlg.cancel': '取消', 'dlg.save': '保存', 'dlg.ok': '确定',
       'dlg.errNoul': '节点名与属性解释必填', 'dlg.errChoice': '选项名必填', 'dlg.errNameEmpty': '名称不可为空',
       'dlg.growFail': '增长失败', 'dlg.editFail': '修改失败', 'dlg.delFail': '删除失败',
       'dlg.editTitleNoul': '修改节点 {name}', 'dlg.editTitleChoice': '修改选项 {name}',
@@ -671,8 +667,9 @@
       'toast.tblDeleted': '已删除表「{name}」',
       'toast.tblCreated': '已建表「{name}」（{mode}）— 右键 ROOT 开始建分支',
       'toast.tblCreateFail': '建表失败',
+      'toast.archSaved': '已存档「{name}」· {n} 张表', 'toast.archFail': '存档失败',
+      'toast.rstDone': '已读档「{name}」· 恢复 {n} 张表', 'toast.rstFail': '读档失败',
       'toast.openFail': '打开表失败', 'toast.saveFail': '修改失败', 'toast.delTableFail': '删表失败',
-      'toast.gateRange': '{label}须在 (0, 1] 区间', 'toast.gateOk': '{label}已调整为 {value}', 'toast.gateFail': '调整失败',
       'toast.loadFail': '加载失败',
       'model.pickPh': '— 选择模型 —', 'model.loading': '加载中…', 'model.unavailable': '列表不可用',
       'model.free': ' ·免费',
@@ -684,16 +681,14 @@
       'growth.switchedOff': '已关闭自我生长',
       'growth.switchFail': '生长设置失败',
       'trace.onTitle': '动作追踪已开启（点击关闭）',
-      'qprog.onTitle': '等待进度圈已开启：落位/检索等待期间实时显示动作流事件与进度圈（点击关闭）',
-      'qprog.offTitle': '等待进度圈已关闭（点击开启：等待期间显示动作流事件与进度圈）',
-      'qprog.switchedOn': '已开启等待进度圈：等待期间实时显示事件流与进度',
-      'qprog.switchedOff': '已关闭等待进度圈：恢复静态提示文案',
+      'qprog.switchedOn': '已开启等待动态：等待期间实时显示事件流与进度',
+      'qprog.switchedOff': '已关闭等待动态：恢复静态提示文案',
       'trace.offTitle': '动作追踪已关闭（点击开启：记录每次 add/quest/生长的全部动作与完整模型请求/响应体）',
       'trace.switchedOn': '已开启动作追踪：每次 add / quest / 生长请求产生一个独立动作流（按请求分组，文件存档 traces/，重启不丢；点开任一条看完整动作流）',
       'trace.switchedOff': '已关闭动作追踪',
       'trace.switchFail': '追踪设置失败',
-      'trace.hint': '🔎 追踪开启时，每次请求产生一个独立动作流（按请求分组）：决策批量判定、判据/维度生成、存量重判、维度验收、横向/纵向生长、回滚。点开任一条可看该请求的完整动作流去追溯；存档在 traces/ 目录，重启后仍可单开查看。',
-      'trace.empty': '暂无动作流<br><span>点开右上角 🔎 开关后，每次 add / quest / 生长请求产生一个独立动作流（按请求分组，文件存档），点开任一条可看该请求的完整动作流去追溯</span>',
+      'trace.hint': '追踪开启时，每次请求产生一个独立动作流（按请求分组）：决策批量判定、判据/维度生成、存量重判、维度验收、横向/纵向生长、回滚。点开任一条可看该请求的完整动作流去追溯；存档在 traces/ 目录，重启后仍可单开查看。',
+      'trace.empty': '暂无动作流<br><span>在「设置」里打开动作追踪后，每次 add / quest / 生长请求产生一个独立动作流（按请求分组，文件存档），点开任一条可看该请求的完整动作流去追溯</span>',
       'trace.sessFlow': '动作流（事件按序）',
       'trace.sessFile': '存档文件',
       'trace.detail': '详情',
@@ -717,41 +712,54 @@
       'app.titleShort': 'SemQuestTree',
       'back.allTables': '‹ All tables',
       'hdr.editTable': 'Edit table name / note',
+      'menu.trace': 'Trace', 'menu.newTable': 'New Table', 'menu.model': 'Model', 'menu.settings': 'Settings',
+      'menu.archive': 'Archive', 'menu.restore': 'Restore',
+      'hdr.editTbl': 'Rename', 'sb.tables': 'TABLES', 'dlg.close': 'Close',
+      'nt.title': 'New Table', 'nt.dlgNote': 'Branching mode is fixed at creation; note is optional.',
+      'arch.title': 'Archive', 'arch.note': 'Save ALL tables (structure & criteria, placed docs, subjects, growth history) as one snapshot; restore anytime via Restore.',
+      'arch.nameLabel': 'Archive name', 'arch.namePh': 'Custom name; default if left empty', 'arch.go': 'Save archive', 'arch.defPrefix': 'Archive-',
+      'rst.title': 'Restore', 'rst.note': 'Pick an archive to restore ALL tables to that moment (current state will be overwritten).',
+      'rst.empty': 'No archives yet', 'rst.confirm': 'Restoring "{name}" will overwrite ALL current tables. Continue?',
+      'model.dlgTitle': 'Model', 'model.dlgNote': 'Decision backend and decision model (global, applies to all tables); the growth model only writes criteria.',
+      'model.filterLabel': 'Filter',
+      'set.title': 'Settings',
+      'set.growth': 'Auto growth', 'set.growthHint': 'On fallback the generation model grows a new branch on the fly (hot-set; resets to config on restart)',
+      'set.traceLog': 'Action tracing', 'set.traceHint': 'Each add / quest / growth request produces its own grouped action flow (archived in traces/)',
+      'set.qprog': 'Waiting updates', 'set.qprogHint': 'While waiting for add / search, poll the action flow and show progress with events',
+      'set.swTitle': 'Global switches', 'set.on': 'On', 'set.off': 'Off', 'set.global': 'Global',
+      'set.tabParams': 'Params', 'set.tabPrompts': 'Prompts',
+      'start.welcome': '<h2>SemQuestTree</h2><p>Pick a table on the left, or click "New Table" on the top right</p><p><span>One table is one criterion tree · choose noul / choice when creating</span></p>',
       'hdr.providerTitle': 'Decision backend',
       'hdr.modelTitle': 'Decision model',
-      'hdr.growthModelTitle': 'Growth generation model (openrouter chat, writes criteria only; decision model on the left)',
+      'hdr.growthModelTitle': 'Growth generation model (openrouter chat, writes criteria only)',
       'hdr.modelFilterPh': 'Filter models…',
       'hdr.docs': '{n} docs placed',
       'lang.title': 'Switch language / 切换语言',
-      'gate.add': 'Place', 'gate.quest': 'Search', 'gate.choice': 'Accept line',
-      'gate.addTitle': 'Placement gate (0,1]: docs with P ≥ gate are collected (0.5 strict — prefer fallback over wrong class)',
-      'gate.questTitle': 'Search gate (0,1]: queries with P ≥ gate hit (0.3 lenient — prefer wide entry over miss)',
-      'gate.choiceTitle': 'choice accept line (0, 1]: a win with confidence below it falls back',
       'start.sub': 'All tables · one table = one criteria tree',
       'nt.namePh': 'Table name (required)', 'nt.notePh': 'Note (optional, shown on the card)', 'nt.go': 'New table',
       'mode.noul': 'noul multi-label', 'mode.choice': 'choice single-path',
       'tag.noul': 'noul multi', 'tag.choice': 'choice single',
       'tag.otherNoul': 'fallback', 'tag.otherChoice': 'fallback opt', 'badge.docCount': 'docs placed',
-      'tag.subject': 'Subject', 'tag.subjectTitle': 'Mounted subject (click the profile text on the row to expand / collapse)',
+      'tag.subject': 'Subject', 'tag.subjectTitle': 'Subject zone node (mounted leaves show "Attributed to" on the right, click to expand profile)',
       'tip.noulBody': '<b>noul · multi-label + parallel search</b><br>Each level compares the content against every branch criterion (P(yes) must pass the gate); one utterance can hit several branches. Search fans out in parallel and ranks by number of hit leaves. Good when one utterance carries several intents.',
       'tip.choiceBody': '<b>choice · single-path descent</b><br>One question per level: pick exactly one winner from all options (including the fallback "none of the above") and descend that single path; a win below the accept line (default 0.6) falls back. Good for mutually exclusive classification.',
       'modeDesc.noul': 'Multi-label: every branch is compared at each level and P(yes) passing the gate places the content on multiple leaves; search hits in parallel (criteria leaves = multi-label).',
       'modeDesc.choice': 'Single-path: one question per level picks a single winning option and descends only that path; below the accept line it falls back (criteria = option).',
       'card.noNote': '(no note)', 'card.docs': '{n} docs placed', 'card.edit': 'Rename / note', 'card.del': 'Delete',
-      'start.empty': 'No tables yet<br><span>Create one with the form above: name + branching mode (noul multi-label / choice single-path)</span>',
+      'start.empty': 'No tables yet<br><span>Click "New Table" on the top right: name + branching mode (noul multi-label / choice single-path)</span>',
       'tree.hint': 'Click a node for details (internal nodes also expand/collapse) · right-click to add / edit / delete / extend',
-      'menu.extend': '🪴 Extend (spawn sub-classes, background)',
+      'menu.extend': 'Extend (spawn sub-classes, background)',
       'extend.running': 'Extending "{node}" round {round}/{max}',
       'extend.done': '"{node}" extended: {kept} branches · {moved} docs moved',
       'extend.gen': ' · {gen} gen tokens',
       'extend.rolled': ' · {n} rolled back',
       'extend.error': 'Extend "{node}" failed: ',
-      'maint.go': '🛠 Maintain now',
-      'maint.idle': '🛠 Tree maintenance: {buf} buffered · {over} over threshold{frozen}',
+      'maint.go': 'Maintain now',
+      'maint.idle': 'Tree maintenance: {buf} buffered · {over} over threshold{frozen}',
       'maint.frozen': ' · ❄ {n} frozen',
-      'maint.running': '🛠 Maintaining · round {round} · {current}',
-      'maint.done': '🛠 Maintenance done: recycled {rc} · rewrites {rw} · grew {gw} · {gen} gen tok · {result}',
-      'maint.error': '🛠 Maintenance failed: {result}',
+      'maint.running': 'Maintaining · round {round} · {current}',
+      'maint.done': 'Maintenance done: recycled {rc} · rewrites {rw} · grew {gw} · {gen} gen tok · {result}',
+      'maint.error': 'Maintenance failed: {result}',
       'toast.maintStarted': 'Maintenance submitted — running in background',
       'toast.maintRunning': 'Maintenance already running',
       'toast.maintFail': 'Failed to trigger maintenance',
@@ -760,16 +768,21 @@
       'toast.extendFail': 'Failed to trigger extend',
       'tree.expandAll': 'Expand all', 'tree.loading': 'Loading…',
       'tree.clearAll': 'Clear table', 'tree.clearConfirm': 'Clear this table?\nAll nodes, placed docs, subjects and profiles are removed, leaving an empty ROOT.\nUndo via the action-stream rollback.', 'tree.clearDone': 'Table cleared',
-      'tree.legend': '◆ root / branch criteria　◇ leaf　<span class="tag">fallback</span>fallback leaf　<span class="subj-chip">Subject</span>subject node (click the profile on the right to expand)',
+      'tree.legend': '◆ root / branch criteria　◇ leaf　<span class="tag">fallback</span>fallback leaf　<span class="subj-chip">Subject</span>subject node · mounted rows show "Attributed to" on the right, click to expand profile',
       'tab.detail': 'Node detail', 'tab.quest': 'Console', 'tab.trace': 'Action stream', 'tab.subjects': 'Subjects',
       'detail.empty': 'Click any node on the left<br>to see its path, criteria and placed docs (internal nodes list children)<br><span>Nothing shows until you click</span>',
       'detail.loading': 'Resolving path…',
       'detail.subtreeDocs': '{n} docs under subtree', 'detail.leafDocs': '{n} docs placed',
-      'detail.children': 'Children · {n}', 'detail.docs': 'Placed docs', 'detail.noDocs': '(no docs on this leaf yet)',
+      'detail.children': 'Children · {n}', 'detail.noDocs': '(no docs on this leaf yet)',
+      'detail.docsFold': 'Placed docs · {n} (click to fold / unfold)',
+      'detail.relMore': 'Show {n} more (click to fetch all)',
+      'detail.childrenMore': 'Show {n} more children (click to fetch all)',
+      'detail.subjProfFold': 'Subject profile (click to fold / unfold)',
       'detail.subContent': 'Subtree content', 'detail.subContentN': 'Subtree content · {n}',
       'detail.loadMore': 'Load more ({n} total)',
       'detail.delDoc': 'Delete this placement', 'detail.docDeleted': 'Deleted {id} (removed from {n} leaf/leaves)',
       'detail.subjMeta': '{docs} docs · {pending} pending profile', 'subj.profHint': 'click to expand / collapse',
+            'subj.own': 'Attributed to: {s}',
       'subj.delConfirm': 'Delete subject "{name}"? Profile and aliases are removed; mounted nodes become subject-less and doc attributions are dropped.', 'subj.delDone': 'Subject deleted',
       'detail.docDelFail': 'Delete failed',
       'detail.otherNoul': 'Fallback leaf takes no decision requests (no criteria) — content lands here when no real criterion passes this level',
@@ -831,7 +844,7 @@
       'dlg.namePhNoul': 'Branch name', 'dlg.namePhChoice': 'Option name',
       'dlg.addLabelNoul': 'Attribute description (abstract domain description)', 'dlg.addLabelChoice': 'Option description (optional; empty = use the name)',
       'dlg.addPhNoul': 'Describe the semantic domain this branch covers (coherent description; no noun lists)…', 'dlg.addPhChoice': 'Describe the content this option covers…',
-      'dlg.create': 'Create', 'dlg.cancel': 'Cancel', 'dlg.save': 'Save',
+      'dlg.create': 'Create', 'dlg.cancel': 'Cancel', 'dlg.save': 'Save', 'dlg.ok': 'OK',
       'dlg.errNoul': 'Node name and attribute description are required', 'dlg.errChoice': 'Option name is required', 'dlg.errNameEmpty': 'Name cannot be empty',
       'dlg.growFail': 'Grow failed', 'dlg.editFail': 'Edit failed', 'dlg.delFail': 'Delete failed',
       'dlg.editTitleNoul': 'Edit node {name}', 'dlg.editTitleChoice': 'Edit option {name}',
@@ -853,8 +866,9 @@
       'toast.tblDeleted': 'Table deleted "{name}"',
       'toast.tblCreated': 'Table created "{name}" ({mode}) — right-click ROOT to add branches',
       'toast.tblCreateFail': 'Create failed',
+      'toast.archSaved': 'Archived "{name}" · {n} tables', 'toast.archFail': 'Archive failed',
+      'toast.rstDone': 'Restored "{name}" · {n} tables', 'toast.rstFail': 'Restore failed',
       'toast.openFail': 'Failed to open table', 'toast.saveFail': 'Save failed', 'toast.delTableFail': 'Delete failed',
-      'toast.gateRange': '{label} must be in (0, 1]', 'toast.gateOk': '{label} set to {value}', 'toast.gateFail': 'Adjust failed',
       'toast.loadFail': 'Load failed',
       'model.pickPh': '— pick a model —', 'model.loading': 'Loading…', 'model.unavailable': 'unavailable',
       'model.free': ' ·free',
@@ -866,16 +880,14 @@
       'growth.switchedOff': 'Self-growth disabled',
       'growth.switchFail': 'Growth setting failed',
       'trace.onTitle': 'Action tracing ON (click to turn off)',
-      'qprog.onTitle': 'Wait-progress ring ON: live action-stream events and progress ring while placing/searching (click to turn off)',
-      'qprog.offTitle': 'Wait-progress ring OFF (click to enable: live events and progress ring while waiting)',
-      'qprog.switchedOn': 'Wait-progress ring enabled: live events and progress while waiting',
-      'qprog.switchedOff': 'Wait-progress ring disabled: back to the static hint text',
+      'qprog.switchedOn': 'Waiting updates enabled: live events and progress while waiting',
+      'qprog.switchedOff': 'Waiting updates disabled: back to the static hint text',
       'trace.offTitle': 'Action tracing OFF (click to enable: every add/quest/growth action with full model request/response bodies)',
       'trace.switchedOn': 'Action tracing enabled: each add / quest / growth request produces its own grouped action flow (archived to traces/, survives restart; open one to trace the full flow)',
       'trace.switchedOff': 'Action tracing disabled',
       'trace.switchFail': 'Failed to set tracing',
-      'trace.hint': 'With 🔎 tracing on, each request produces its own grouped action flow: decision batch calls, criterion/dimension generation, re-judging, dimension checks, horizontal/vertical growth, rollbacks. Open any entry to trace the full flow of that request; archives live under traces/ and remain viewable after restart.',
-      'trace.empty': 'No action flows yet<br><span>Turn on the 🔎 toggle in the header: each add / quest / growth request gets its own grouped, archived flow — open any entry to inspect the full flow</span>',
+      'trace.hint': 'With tracing on, each request produces its own grouped action flow: decision batch calls, criterion/dimension generation, re-judging, dimension checks, horizontal/vertical growth, rollbacks. Open any entry to trace the full flow of that request; archives live under traces/ and remain viewable after restart.',
+      'trace.empty': 'No action flows yet<br><span>Turn on action tracing in Settings: each add / quest / growth request gets its own grouped, archived flow — open any entry to inspect the full flow</span>',
       'trace.sessFlow': 'Action flow (events in order)',
       'trace.sessFile': 'Archive file',
       'trace.detail': 'Detail',
@@ -907,7 +919,6 @@
     document.querySelectorAll('[data-i18n-ph]').forEach(el => { el.placeholder = T(el.dataset.i18nPh); });
     document.querySelectorAll('[data-i18n-title]').forEach(el => { el.title = T(el.dataset.i18nTitle); });
     $('#langBtn').textContent = LANG === 'zh' ? 'EN' : '中文';
-    applyGateLabel();
     setMode(consoleMode);
     setAddSub(addSub);
     if (state.tinfo) document.title = state.tinfo.name + ' · ' + T('app.titleShort');
@@ -919,7 +930,7 @@
     expanded: new Set(), containers: {}, wraps: {}, selectedRow: null,
     addGate: 0.5, questGate: 0.3, choiceGate: 0.6, tinfo: null, growthEnabled: false,
     trace: { enabled: false, since: 0, timer: null },
-    allModels: [], modelBarInit: false, mName: null };
+    allModels: [], mName: null };
 
   const T0 = () => '/api/t/' + state.tid;
   const fmtScore = v => (typeof v === 'number' && !Number.isInteger(v)) ? v.toFixed(2) : String(v);
@@ -959,6 +970,28 @@
     return ov;
   }
 
+  /** 确认弹窗（仅按钮触发）：原生 confirm 的 Enter/Space 均等于确定，连续操作易误触——改自定义弹窗只认点击；
+   *  弹窗期间回车/空格全局拦截为无动作（捕获阶段，来源输入框的回车监听也被挡住），关闭即恢复。 */
+  function confirmDialog(text) {
+    return new Promise(res => {
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();   // 弹出即夺焦
+      const noKey = e => {   // 回车/空格无动作：拦默认行为（聚焦按钮的键盘激活）也拦冒泡（输入框监听）
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); }
+      };
+      document.addEventListener('keydown', noKey, true);
+      const ov = openOverlay(
+        '<div class="dialog">' +
+        '  <div class="dlg-note" style="white-space:pre-line">' + esc(text) + '</div>' +
+        '  <div class="actions"><button class="btn" id="cd-no">' + esc(T('dlg.cancel')) + '</button>' +
+        '  <button class="btn" id="cd-yes">' + esc(T('dlg.ok')) + '</button></div>' +
+        '</div>');
+      const done = v => { document.removeEventListener('keydown', noKey, true); ov.remove(); res(v); };
+      ov.addEventListener('click', e => { if (e.target === ov) done(false); });   // 点遮罩=取消（openOverlay 的关闭监听并存，done 幂等）
+      ov.querySelector('#cd-yes').onclick = () => done(true);
+      ov.querySelector('#cd-no').onclick = () => done(false);
+    });
+  }
+
   // ── hash 路由：#/ 开始页 · #/t/<id> 表内视图 ────────────────────
 
   function route() {
@@ -971,17 +1004,14 @@
   function showStart() {
     state.tid = null;
     state.tinfo = null;
-    $('#backBtn').style.display = 'none';
     $('#tblName').style.display = 'none';
     $('#tblMode').style.display = 'none';
     $('#tblEdit').style.display = 'none';
-    $('#gateLb').style.display = 'none';
-    $('#traceToggle').style.display = 'none';
-    stopTracePoll();   // 回表单页：动作流轮询停（事件按表过滤，无当前表即无流可拉）
+    $('#traceNavBtn').disabled = true;   // 动作流菜单按钮只在表内可用，未进表置灰
+    stopTracePoll();   // 回开始页：动作流轮询停（事件按表过滤，无当前表即无流可拉）
     $('#stats').textContent = '';
     $('#startView').style.display = '';
-    $('#treePanel').style.display = 'none';
-    $('#detailPanel').style.display = 'none';
+    $('#tableView').style.display = 'none';
     document.title = T('app.docTitle');
     loadTables();
   }
@@ -990,30 +1020,55 @@
     try {
       renderTables(await api('/api/tables'));
     } catch (e) {
-      $('#tableGrid').innerHTML = '<div class="error">' + T('toast.loadFail') + ': ' + esc(e) + '</div>';
+      $('#tableList').innerHTML = '<div class="error">' + T('toast.loadFail') + ': ' + esc(e) + '</div>';
     }
   }
 
+  // 侧栏表列表渲染：按 state.tid 高亮当前表；开始页同时切换「欢迎语 / 空态提示」
+  // 表项只显示表名；表 id 悬停可见，改名 / 删表收进右键菜单（openTableMenu）
   function renderTables(list) {
-    const grid = $('#tableGrid');
-    $('#startEmpty').style.display = list.length ? 'none' : '';
-    grid.innerHTML = '';
+    $('#sbCount').textContent = list.length || '';
+    const has = list.length > 0;
+    $('#startWelcome').style.display = has && !state.tid ? '' : 'none';
+    $('#startEmpty').style.display = has ? 'none' : '';
+    const el = $('#tableList');
+    el.innerHTML = '';
     for (const t of list) {
-      const card = document.createElement('div');
-      card.className = 'card';
-      card.innerHTML =
-        '<div class="card-head"><span class="card-name">' + esc(t.name) + '</span>' +
-        '<span class="mode-tag ' + esc(t.mode) + '">' + esc(T(t.mode === 'choice' ? 'tag.choice' : 'tag.noul')) + '</span></div>' +
-        '<div class="card-note">' + (t.note ? esc(t.note) : '<span style="color:#454e5c">' + esc(T('card.noNote')) + '</span>') + '</div>' +
-        '<div class="card-foot"><span>' + esc(Tf('card.docs', { n: t.docCount })) + '</span>' +
-        '<span>' + (t.createdAt ? new Date(t.createdAt).toLocaleDateString(localeTag()) : '') + '</span>' +
-        '<button class="card-edit">' + esc(T('card.edit')) + '</button>' +
-        '<button class="card-del">' + esc(T('card.del')) + '</button></div>';
-      card.onclick = () => { location.hash = '#/t/' + encodeURIComponent(t.id); };
-      card.querySelector('.card-edit').onclick = e => { e.stopPropagation(); openTableEditDialog(t, () => loadTables()); };
-      card.querySelector('.card-del').onclick = e => { e.stopPropagation(); confirmDeleteTable(t); };
-      grid.appendChild(card);
+      const item = document.createElement('div');
+      item.className = 'sb-item' + (state.tid === t.id ? ' active' : '');
+      item.innerHTML = '<div class="sb-line1"><span class="sb-name">' + esc(t.name) + '</span></div>';
+      item.title = t.id;   // 表 id 不占版面，悬停可见
+      item.onclick = () => { location.hash = '#/t/' + encodeURIComponent(t.id); };
+      item.oncontextmenu = e => { e.preventDefault(); openTableMenu(e.clientX, e.clientY, t); };
+      el.appendChild(item);
     }
+  }
+
+  // 表卡片右键菜单：改名/备注 + 删表；结构与树节点右键菜单（openMenu）同款
+  function openTableMenu(x, y, t) {
+    closeMenu();
+    menuEl = document.createElement('div');
+    menuEl.className = 'menu';
+    const edit = document.createElement('div');
+    edit.textContent = T('card.edit');
+    edit.onclick = () => { closeMenu(); openTableEditDialog(t, out => {
+      if (state.tinfo && state.tinfo.id === t.id) {   // 表内改名/备注：头栏同步
+        state.tinfo = Object.assign({}, state.tinfo, out);
+        $('#tblName').textContent = out.name;
+        $('#tblName').title = out.note || out.name;
+      }
+      loadTables();
+    }); };
+    menuEl.appendChild(edit);
+    const del = document.createElement('div');
+    del.textContent = T('card.del');
+    del.style.color = '#d92d20';
+    del.onclick = () => { closeMenu(); confirmDeleteTable(t); };
+    menuEl.appendChild(del);
+    document.body.appendChild(menuEl);
+    const r = menuEl.getBoundingClientRect();
+    menuEl.style.left = Math.min(x, innerWidth - r.width - 8) + 'px';
+    menuEl.style.top = Math.min(y, innerHeight - r.height - 8) + 'px';
   }
 
   // 修改表名/备注（开始页卡片与表内头部共用）；onSaved 收到最新表元信息
@@ -1074,30 +1129,141 @@
     };
   }
 
-  // 新建表：命名 + 分支方式（noul/choice 建表时定死）+ 备注
-  function syncModeDesc() {
-    const v = document.querySelector('input[name="nt-mode"]:checked').value;
-    $('#nt-mode-desc').textContent = T(v === 'choice' ? 'modeDesc.choice' : 'modeDesc.noul');
+  // 新建表弹窗（菜单「新建表」）：命名 + 分支方式（noul/choice 建表时定死）+ 备注
+  function openNewTableDialog() {
+    const ov = openOverlay(
+      '<div class="dialog">' +
+      '  <h3>' + esc(T('nt.title')) + '</h3>' +
+      '  <div class="dlg-note">' + esc(T('nt.dlgNote')) + '</div>' +
+      '  <label>' + esc(T('tbl.nameLabel')) + '</label>' +
+      '  <input id="nt-name" placeholder="' + esc(T('nt.namePh')) + '">' +
+      '  <label>' + esc(T('tbl.noteLabel')) + '</label>' +
+      '  <input id="nt-note" placeholder="' + esc(T('nt.notePh')) + '">' +
+      '  <div class="mode-pick">' +
+      '    <label class="mode-opt"><input type="radio" name="nt-mode" value="noul" checked> <span>' + esc(T('mode.noul')) + '</span></label>' +
+      '    <label class="mode-opt"><input type="radio" name="nt-mode" value="choice"> <span>' + esc(T('mode.choice')) + '</span></label>' +
+      '  </div>' +
+      '  <div class="mode-desc" id="nt-mode-desc"></div>' +
+      '  <div class="actions"><button class="btn" id="nt-cancel">' + esc(T('dlg.cancel')) + '</button>' +
+      '  <button class="btn primary" id="nt-go">' + esc(T('nt.go')) + '</button></div>' +
+      '</div>');
+    const syncModeDesc = () => {
+      const v = ov.querySelector('input[name="nt-mode"]:checked').value;
+      ov.querySelector('#nt-mode-desc').textContent = T(v === 'choice' ? 'modeDesc.choice' : 'modeDesc.noul');
+    };
+    for (const r of ov.querySelectorAll('input[name="nt-mode"]')) r.onchange = syncModeDesc;
+    syncModeDesc();
+    ov.querySelector('#nt-cancel').onclick = () => ov.remove();
+    ov.querySelector('#nt-go').onclick = async () => {
+      const name = ov.querySelector('#nt-name').value.trim();
+      const mode = ov.querySelector('input[name="nt-mode"]:checked').value;
+      const note = ov.querySelector('#nt-note').value.trim();
+      if (!name) { toast(T('toast.needName'), true); return; }
+      ov.querySelector('#nt-go').disabled = true;
+      try {
+        const out = await apiSend('/api/tables', 'POST', { name, mode, note });
+        ov.remove();
+        toast(Tf('toast.tblCreated', { name: out.name, mode: out.mode }));
+        location.hash = '#/t/' + encodeURIComponent(out.id);
+      } catch (e) {
+        toast(T('toast.tblCreateFail') + ': ' + e, true);
+        ov.querySelector('#nt-go').disabled = false;
+      }
+    };
   }
-  for (const r of document.querySelectorAll('input[name="nt-mode"]')) r.onchange = syncModeDesc;
-  syncModeDesc();
+  $('#modelBtn').onclick = () => openModelDialog();
+  $('#newTblBtn').onclick = () => openNewTableDialog();
+  $('#archiveBtn').onclick = () => openArchiveDialog();
+  $('#restoreBtn').onclick = () => openRestoreDialog();
+  $('#settingsBtn').onclick = () => openSettingsDialog('params');
+  $('#traceNavBtn').onclick = () => { if (state.tid) showTab('trace'); };   // 仅表内可用（未进表 disabled）
 
-  $('#nt-go').onclick = async () => {
-    const name = $('#nt-name').value.trim();
-    const mode = document.querySelector('input[name="nt-mode"]:checked').value;
-    const note = $('#nt-note').value.trim();
-    if (!name) { toast(T('toast.needName'), true); return; }
-    $('#nt-go').disabled = true;
-    try {
-      const out = await apiSend('/api/tables', 'POST', { name, mode, note });
-      $('#nt-name').value = ''; $('#nt-note').value = '';
-      toast(Tf('toast.tblCreated', { name: out.name, mode: out.mode }));
-      location.hash = '#/t/' + encodeURIComponent(out.id);
-    } catch (e) {
-      toast(T('toast.tblCreateFail') + ': ' + e, true);
-    }
-    $('#nt-go').disabled = false;
+  // ── 存档/读档（全表快照）：存档弹窗可自定义名称（默认按时间自动填充）；读档列表含名称+时间，空态提示当前未存档 ──
+  const fmtTime = ms => {
+    const d = new Date(ms), p = n => (n < 10 ? '0' : '') + n;
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
   };
+  const defArchiveName = () => {
+    const d = new Date(), p = n => (n < 10 ? '0' : '') + n;
+    return T('arch.defPrefix') + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes());
+  };
+
+  function openArchiveDialog() {
+    const ov = openOverlay(
+      '<div class="dialog">' +
+      '  <h3>' + esc(T('arch.title')) + '</h3>' +
+      '  <div class="dlg-note">' + esc(T('arch.note')) + '</div>' +
+      '  <label>' + esc(T('arch.nameLabel')) + '</label>' +
+      '  <input id="ar-name" value="' + esc(defArchiveName()) + '">' +
+      '  <div class="actions"><button class="btn" id="ar-cancel">' + esc(T('dlg.cancel')) + '</button>' +
+      '  <button class="btn primary" id="ar-go">' + esc(T('arch.go')) + '</button></div>' +
+      '</div>');
+    const inp = ov.querySelector('#ar-name');
+    inp.focus();
+    inp.select();
+    ov.querySelector('#ar-cancel').onclick = () => ov.remove();
+    ov.querySelector('#ar-go').onclick = async () => {
+      const name = inp.value.trim() || defArchiveName();
+      ov.querySelector('#ar-go').disabled = true;
+      try {
+        const out = await apiSend('/api/archives', 'POST', { name });
+        ov.remove();
+        toast(Tf('toast.archSaved', { name: out.name, n: out.tables }));
+      } catch (e) {
+        toast(T('toast.archFail') + ': ' + e, true);
+        ov.querySelector('#ar-go').disabled = false;
+      }
+    };
+  }
+
+  async function openRestoreDialog() {
+    let list = [];
+    try {
+      list = await api('/api/archives');
+    } catch (e) {
+      toast(T('toast.rstFail') + ': ' + e, true);
+      return;
+    }
+    const ov = openOverlay(
+      '<div class="dialog">' +
+      '  <h3>' + esc(T('rst.title')) + '</h3>' +
+      '  <div class="dlg-note">' + esc(T('rst.note')) + '</div>' +
+      '  <div id="rst-list">' + (list.length ? '' : '<div class="d-none">' + esc(T('rst.empty')) + '</div>') + '</div>' +
+      (list.length ? '' : '  <div class="actions"><button class="btn" id="rst-close">' + esc(T('dlg.close')) + '</button></div>') +
+      '</div>');
+    if (!list.length) {
+      ov.querySelector('#rst-close').onclick = () => ov.remove();
+      return;
+    }
+    const box = ov.querySelector('#rst-list');
+    for (const a of list) {
+      const row = document.createElement('div');
+      row.className = 'rst-item';
+      row.innerHTML = '<div class="r-main"><div class="r-name">' + esc(a.name) + '</div>' +
+        '<div class="r-sub">' + esc(fmtTime(a.time)) + '</div></div>' +
+        '<span class="r-cnt">' + esc(String(a.tables)) + '</span>';
+      row.onclick = async () => {
+        if (!(await confirmDialog(Tf('rst.confirm', { name: a.name })))) return;
+        try {
+          const out = await apiSend('/api/archives/restore', 'POST', { id: a.id });
+          ov.remove();
+          toast(Tf('toast.rstDone', { name: out.name, n: out.restored }));
+          if (state.tid) {
+            const keep = await api('/api/tables');   // 读档后表清单已回到快照时刻
+            if (keep.some(t => t.id === state.tid)) {
+              openTable(state.tid);   // 当前表在存档中（同 ID 重建）：留在该表页并整体刷新视图（树/详情/侧栏）
+            } else {
+              location.hash = '#/';   // 当前表不在存档中（已被移除）：回开始页重选
+              loadTables();
+            }
+          } else loadTables();
+        } catch (e) {
+          toast(T('toast.rstFail') + ': ' + e, true);
+        }
+      };
+      box.appendChild(row);
+    }
+  }
 
   // ── 表内视图 ───────────────────────────────────────────────────
 
@@ -1118,11 +1284,9 @@
       mt.textContent = T(d.mode === 'choice' ? 'tag.choice' : 'tag.noul');
       mt.className = 'mode-tag ' + d.mode;
       mt.style.display = '';
-      $('#backBtn').style.display = '';
+      $('#traceNavBtn').disabled = false;
       $('#startView').style.display = 'none';
-      $('#treePanel').style.display = '';
-      $('#detailPanel').style.display = '';
-      $('#gateLb').style.display = '';
+      $('#tableView').style.display = '';
       document.title = d.name + ' · ' + T('app.titleShort');
       renderStats(d.meta);
       state.expanded = new Set();
@@ -1143,13 +1307,13 @@
       traceCache = [];
       traceShowAll = false;
       $('#traceEmpty').style.display = '';
-      loadTrace();
+      loadTraceState();
+      loadTables();   // 侧栏按当前表刷新高亮
     } catch (e) {
       toast(T('toast.openFail') + ': ' + e, true);
       location.hash = '#/';
     }
   }
-  $('#backBtn').onclick = () => { location.hash = '#/'; };
   $('#tblEdit').onclick = () => {
     if (state.tinfo) openTableEditDialog(state.tinfo, out => {
       state.tinfo = Object.assign({}, state.tinfo, out);
@@ -1159,50 +1323,12 @@
     });
   };
 
-  function applyGateLabel() {
-    const choice = state.mode === 'choice';
-    $('#gateLbTxt').textContent = T(choice ? 'gate.choice' : 'gate.add');
-    $('#gateLb').title = choice ? T('gate.choiceTitle')
-        : T('gate.addTitle') + ' · ' + T('gate.questTitle');
-    const ag = $('#addGate'), qg = $('#questGate'), cg = $('#choiceGate');
-    ag.style.display = choice ? 'none' : '';
-    qg.style.display = choice ? 'none' : '';
-    cg.style.display = choice ? '' : 'none';
-    if (choice) {
-      if (document.activeElement !== cg) cg.value = state.choiceGate;
-    } else {
-      if (document.activeElement !== ag) ag.value = state.addGate;
-      if (document.activeElement !== qg) qg.value = state.questGate;
-    }
-  }
-
   function renderStats(m) {
     $('#stats').textContent = Tf('hdr.docs', { n: m.docCount });
     if (m.choiceGate != null) state.choiceGate = m.choiceGate;
     if (m.addGate != null) state.addGate = m.addGate;
     if (m.questGate != null) state.questGate = m.questGate;
-    applyGateLabel();   // 双门控标签与输入框随 meta 同步（正在编辑时不覆盖）
   }
-
-  async function sendGate(input, field, labelKey) {
-    const v = parseFloat(input.value);
-    const label = T(labelKey);
-    if (!(v > 0 && v <= 1)) { toast(Tf('toast.gateRange', { label }), true); applyGateLabel(); return; }
-    try {
-      const out = await apiSend(T0() + '/gate', 'POST', { [field]: v });
-      if (field === 'choiceGate') state.choiceGate = out.choiceGate;
-      else if (field === 'addGate') state.addGate = out.addGate;
-      else state.questGate = out.questGate;
-      applyGateLabel();
-      toast(Tf('toast.gateOk', { label, value: v }));
-    } catch (e) {
-      toast(T('toast.gateFail') + ': ' + e, true);
-      applyGateLabel();
-    }
-  }
-  $('#addGate').addEventListener('change', () => sendGate($('#addGate'), 'addGate', 'gate.add'));
-  $('#questGate').addEventListener('change', () => sendGate($('#questGate'), 'questGate', 'gate.quest'));
-  $('#choiceGate').addEventListener('change', () => sendGate($('#choiceGate'), 'choiceGate', 'gate.choice'));
 
   // ── 逐层展开树 ─────────────────────────────────────────────────
 
@@ -1240,7 +1366,7 @@
       tag.textContent = T(state.mode === 'choice' ? 'tag.otherChoice' : 'tag.otherNoul');
       row.appendChild(tag);
     }
-    if (node.subject) {   // 主语节点标记（紫 chip，区分金色兜底 tag）
+    if (node.subject && node.subject === node.name) {   // 主语分区节点紫 chip（挂载叶归属由层级表明，不再带标志）
       const chip = document.createElement('span');
       chip.className = 'subj-chip';
       chip.textContent = T('tag.subject') + ' · ' + node.subject;
@@ -1254,7 +1380,7 @@
       badge.title = T('badge.docCount');
       row.appendChild(badge);
     }
-    if (node.subject && depth === 1) {   // 行右侧画像文字：只第一层主语分区节点显示（深层判据只留紫 chip），点击展开/收起
+    if (node.subject === node.name && depth === 1) {   // 行右侧画像文字：只第一层主语分区节点显示（深层判据只留紫 chip），点击展开/收起
       const sm = subjectOf(node.subject);
       if (sm && sm.profile) {
         const prof = document.createElement('span');
@@ -1264,6 +1390,25 @@
         prof.onclick = e => { e.stopPropagation(); prof.classList.toggle('open'); };
         row.appendChild(prof);
       }
+    }
+    if (node.subject && node.subject !== node.name) {   // 挂载节点：右侧「归属主语」，点击在行下方展开/收起主语画像
+      const own = document.createElement('span');
+      own.className = 'subj-own';
+      own.textContent = Tf('subj.own', { s: node.subject });
+      const sm = subjectOf(node.subject);
+      if (sm && sm.profile) {
+        own.title = sm.name + '\n' + sm.profile + '\n' + T('subj.profHint');
+        own.onclick = e => {
+          e.stopPropagation();
+          const existed = wrap.querySelector(':scope > .subj-own-prof');
+          if (existed) { existed.remove(); return; }   // 再点收起
+          const prof = document.createElement('div');
+          prof.className = 'subj-own-prof';
+          prof.textContent = sm.profile;
+          wrap.insertBefore(prof, row.nextSibling);   // 行正下方展开
+        };
+      }
+      row.appendChild(own);
     }
     if (node.add) {
       const crit = document.createElement('div');
@@ -1360,7 +1505,7 @@
   };
 
   $('#clearAll').onclick = async () => {
-    if (!confirm(T('tree.clearConfirm'))) return;
+    if (!await confirmDialog(T('tree.clearConfirm'))) return;
     try {
       await apiSend(T0() + '/clear', 'POST', {});
       toast(T('tree.clearDone'));
@@ -1533,7 +1678,7 @@
         editItem();
         const del = document.createElement('div');
         del.textContent = T('menu.del');
-        del.style.color = '#ef7d7d';
+        del.style.color = '#d92d20';
         del.onclick = () => { closeMenu(); confirmDelete(node); };
         menuEl.appendChild(del);
       }
@@ -1684,8 +1829,7 @@
     try {
       const info = await api(T0() + '/leaf?name=' + encodeURIComponent(name));
       state.ndName = info.leaf ? null : name;   // 节点直取响应的竞态守卫（选中已切换则丢弃）
-      renderDetail(info);
-      if (!info.leaf) loadNodeDocs(name);
+      renderDetail(info);   // 详情接线：内部节点子树内容懒查 / 叶落位数据懒展开（详情只带前 3 条）
       loadMatrixPanel(name);
     } catch (e) {
       d.innerHTML = '<div class="error">' + esc(e) + '</div>';
@@ -1694,12 +1838,14 @@
 
   function renderDetail(info) {
     const isNode = !info.leaf;
+    // 叶落位全量条数：新服务给 docCount；旧服务未重启时回退 docs 数组长度（详情响应内嵌全量）
+    const docN = isNode ? info.docTotal : (info.docCount != null ? info.docCount : (info.docs || []).length);
     const crumbs = info.path.map(p => '<span class="crumb">' + esc(p) + '</span>')
         .join('<span class="sep">▸</span>');
     let html =
       '<div class="d-head"><span class="d-name">' + esc(info.name) + '</span>' +
       (info.other ? '<span class="tag">' + esc(T(state.mode === 'choice' ? 'tag.otherChoice' : 'tag.otherNoul')) + '</span>' : '') +
-      '<span class="d-count">' + esc(Tf(isNode ? 'detail.subtreeDocs' : 'detail.leafDocs', { n: isNode ? info.docTotal : info.docs.length })) + '</span></div>' +
+      '<span class="d-count">' + esc(Tf(isNode ? 'detail.subtreeDocs' : 'detail.leafDocs', { n: docN })) + '</span></div>' +
       '<div class="crumbs">' + crumbs + '</div>';
     if (info.add) {
       html += '<div class="d-crit"><div>' + (state.mode === 'choice' ? '» ' : '✓ ') + esc(info.add) + '</div></div>';
@@ -1713,36 +1859,64 @@
         + '<span class="dim-bar"><span class="dim-fill" style="width:' + Math.min(100, info.dim / 5 * 100) + '%"></span></span></div>';
     }
     if (info.subject) {   // 主语画像块（/leaf 随详情返回主语字段；树 payload 不带画像正文）
+      const subjSelf = info.subject === info.name;   // 主语分区节点画像默认展开；挂载叶默认折叠
       html += '<div class="d-subj"><span class="subj-chip">' + esc(T('tag.subject')) + ' · ' + esc(info.subject) + '</span>'
         + '<span class="subj-meta">' + esc(Tf('detail.subjMeta', { docs: info.subjectDocs || 0, pending: info.subjectPending || 0 })) + '</span>'
-        + (info.subjectProfile ? '<div class="d-subj-prof">' + esc(info.subjectProfile) + '</div>' : '')
+        + (info.subjectProfile ? '<details class="judge"' + (subjSelf ? ' open' : '') + '><summary>' + esc(T('detail.subjProfFold')) + '</summary>'
+            + '<div class="d-subj-prof">' + esc(info.subjectProfile) + '</div></details>' : '')
         + '</div>';
     }
+    // 子节点行渲染（详情首屏与「展开再查」重渲共用）
+    const childRow = c =>
+      '<div class="row">' +
+      '<span class="icon" style="color:' + (c.leaf ? '#8a6b1f' : '#2563eb') + '">' + (c.leaf ? '◇' : '◆') + '</span>' +
+      '<span class="name"' + (c.leaf ? ' style="color:#4a3f19"' : '') + '>' + esc(c.name) + '</span>' +
+      (c.other ? '<span class="tag">' + esc(T(state.mode === 'choice' ? 'tag.otherChoice' : 'tag.otherNoul')) + '</span>' : '') +
+      (c.subject && c.subject === c.name ? '<span class="subj-chip">' + esc(T('tag.subject')) + ' · ' + esc(c.subject) + '</span>' : '') +
+      (c.leaf ? '<span class="badge' + (c.docCount ? '' : ' zero') + '">' + c.docCount + '</span>' : '') +
+      (c.dim ? '<span class="dim-mini">' + esc(T('detail.dim')) + ' ' + esc(c.dim) + '</span>' : '') +
+      (c.yes || c.add ? '<div class="crit">' + (state.mode === 'choice' ? '» ' : '✓ ') + esc(c.yes || c.add) + '</div>' : '') +
+      '</div>';
     if (isNode) {
-      html += '<div class="d-sub">' + esc(Tf('detail.children', { n: (info.children || []).length })) + '</div>';
-      for (const c of (info.children || [])) {
-        html += '<div class="row">' +
-            '<span class="icon" style="color:' + (c.leaf ? '#e8b64c' : '#5eead4') + '">' + (c.leaf ? '◇' : '◆') + '</span>' +
-            '<span class="name"' + (c.leaf ? ' style="color:#f2d38b"' : '') + '>' + esc(c.name) + '</span>' +
-            (c.other ? '<span class="tag">' + esc(T(state.mode === 'choice' ? 'tag.otherChoice' : 'tag.otherNoul')) + '</span>' : '') +
-            (c.subject ? '<span class="subj-chip">' + esc(T('tag.subject')) + ' · ' + esc(c.subject) + '</span>' : '') +
-            (c.leaf ? '<span class="badge' + (c.docCount ? '' : ' zero') + '">' + c.docCount + '</span>' : '') +
-            (c.dim ? '<span class="dim-mini">' + esc(T('detail.dim')) + ' ' + esc(c.dim) + '</span>' : '') +
-            (c.yes || c.add ? '<div class="crit">' + (state.mode === 'choice' ? '» ' : '✓ ') + esc(c.yes || c.add) + '</div>' : '') +
-            '</div>';
+      const kids = info.children || [];
+      const kidTotal = info.childrenTotal != null ? info.childrenTotal : kids.length;   // 旧服务无 childrenTotal：全量内嵌直显
+      html += '<div class="d-sub">' + esc(Tf('detail.children', { n: kidTotal })) + '</div><div id="child-list">';
+      for (const c of kids) html += childRow(c);
+      html += '</div>';
+      if (kidTotal > kids.length) {   // 子节点超首屏 3 个：折叠其余，点击再查全量（/node 单层接口）
+        html += '<details class="judge" id="child-more"><summary>' +
+            esc(Tf('detail.childrenMore', { n: kidTotal - kids.length })) + '</summary></details>';
       }
       html += '<div class="d-sub" id="nd-head">' + esc(T('detail.subContent')) + '</div><div id="nd-list"></div>';
     } else {
-      html += '<div class="d-sub">' + esc(T('detail.docs')) + '</div>';
-      if (!info.docs.length) {
+      // 落位数据折叠：详情请求只带前 3 条（瘦身请求体），展开渲染已带条目；余量「加载更多」按 offset 再查
+      html += '<details class="judge" id="docs-fold"><summary>' +
+          esc(Tf('detail.docsFold', { n: docN })) + '</summary>';
+      if (!docN) {
         html += '<div class="d-none">' + esc(T('detail.noDocs')) + '</div>';
       } else {
-        for (const doc of info.docs) {
-          html += docRow(doc);
-        }
+        html += '<div id="leaf-docs"></div>';
       }
+      html += '</details>';
     }
     $('#detail').innerHTML = html;
+    if (isNode) {
+      loadNodeDocs(info.name);   // 内部节点：子树内容懒查（每次 10 条）
+      const cmore = $('#child-more');
+      if (cmore) cmore.querySelector('summary').onclick = async () => {   // 子节点展开再查：拉全量重渲列表
+        try {
+          const full = await api(T0() + '/node?name=' + encodeURIComponent(info.name));
+          if (state.selName !== info.name) return;
+          const list = $('#child-list');
+          if (!list) return;
+          const kids = (full.node && full.node.children) || [];   // /node 响应包 meta+node 两层（与树渲染同构）
+          list.innerHTML = kids.map(childRow).join('');
+          cmore.remove();
+        } catch (e) { toast(T('toast.loadFail') + ': ' + e, true); }
+      };
+    } else {
+      wireLeafDocs(info, docN);   // 叶：落位数据懒展开（详情已带前 3 条，余量点击再查）
+    }
   }
 
   /** 落位卡片（叶详情与子树列表共用）：右上 ✕ 删除这条落位（零模型调用）。 */
@@ -1806,9 +1980,53 @@
     }
   }
 
+  /** 叶落位数据懒展开：details 展开时渲染详情已带的前 3 条；还有余量时「加载更多」按 offset 再查。 */
+  function wireLeafDocs(info, docN) {
+    const fold = $('#docs-fold');
+    if (!fold || !$('#leaf-docs')) return;
+    let opened = false;
+    fold.addEventListener('toggle', () => {
+      if (!fold.open || opened) return;
+      opened = true;
+      const host = $('#leaf-docs');
+      let html = '';
+      for (const doc of (info.docs || [])) html += docRow(doc);
+      host.innerHTML = html;
+      if ((info.docs || []).length < docN) {   // 详情只带了前 3 条：挂「加载更多」继续查
+        host.insertAdjacentHTML('beforeend',
+            '<div class="d-more" id="leaf-more">' + esc(Tf('detail.loadMore', { n: docN })) + '</div>');
+        $('#leaf-more').onclick = () => { $('#leaf-more').remove(); loadLeafDocs(info.name, info.docs.length); };
+      }
+    });
+  }
+
+  /** 叶落位分页续查：/docs 节点直取（每次 10 条），选中已切换则丢弃响应。 */
+  async function loadLeafDocs(name, offset) {
+    try {
+      const nd = await api(T0() + '/docs?node=' + encodeURIComponent(name) + '&limit=10&offset=' + offset);
+      if (state.selName !== name) return;
+      const host = $('#leaf-docs');
+      if (!host) return;
+      let html = '';
+      for (const doc of nd.docs) html += docRow(doc);
+      host.insertAdjacentHTML('beforeend', html);
+      if (nd.truncated) {
+        host.insertAdjacentHTML('beforeend',
+            '<div class="d-more" id="leaf-more">' + esc(Tf('detail.loadMore', { n: nd.total })) + '</div>');
+        $('#leaf-more').onclick = () => { $('#leaf-more').remove(); loadLeafDocs(name, offset + nd.docs.length); };
+      }
+    } catch (e) {
+      if (state.selName === name) {
+        const host = $('#leaf-docs');
+        if (host) host.innerHTML = '<div class="error">' + esc(e) + '</div>';
+      }
+    }
+  }
+
   /** 节点详情「本层相关度」面板：所在层内其他分支按期望分降序（资格线两档徽标配色），
    *  未评对折叠附后；异步追加不阻塞主详情，选中已切换则丢弃响应。 */
-  async function loadMatrixPanel(name) {
+  // 相关度面板：首屏服务端只查前 3 条已评（瘦身请求体）；「展开其余」再查全量，全量态未评保持折叠组
+  async function loadMatrixPanel(name, full) {
     state.mName = name;
     let host = document.getElementById('mx-panel');
     if (!host) {
@@ -1818,7 +2036,7 @@
     }
     host.innerHTML = '<div class="mx-head">' + esc(T('detail.matrix')) + '</div><div class="loading">…</div>';
     try {
-      const mx = await api(T0() + '/matrix?name=' + encodeURIComponent(name));
+      const mx = await api(T0() + '/matrix?name=' + encodeURIComponent(name) + (full ? '&limit=0' : '&limit=3'));   // 展开态显式拿全量，不吃服务端缺省
       if (state.mName !== name) return;
       let html = '<div class="mx-head">' + esc(T('detail.matrix')) +
           (mx.parent ? '<span class="dim">@ ' + esc(mx.parent) + '</span>' : '') + '</div>';
@@ -1828,22 +2046,30 @@
         const ns = mx.neighbors || [];
         const scored = ns.filter(n => n.score != null);
         const unscored = ns.filter(n => n.score == null);
+        // 已评行渲染（前三条直接展示，其余折叠懒查）
+        const mxScored = n => {
+          const s = n.score;
+          const tag = s >= (mx.trimGate || 0) ? ['s', T('detail.relStrong'), '#2563eb']
+              : ['f', T('detail.relFar'), '#98a2b3'];
+          return '<div class="mx-row">' +
+              '<span class="name">' + esc(n.name) + '</span>' +
+              '<span class="mx-tag ' + tag[0] + '">' + esc(tag[1]) + '</span>' +
+              '<span class="mx-score">' + s.toFixed(2) + '</span>' +
+              '<span class="mx-bar"><span class="mx-fill" style="width:' + Math.max(2, Math.min(100, s / 2 * 100)) +
+              '%;background:' + tag[2] + '"></span></span></div>';
+        };
         if (!ns.length) {
           html += '<div class="mx-off">' + esc(T('detail.matrixEmpty')) + '</div>';
         } else {
-          for (const n of scored) {
-            const s = n.score;
-            const tag = s >= (mx.trimGate || 0) ? ['s', T('detail.relStrong'), '#5eead4']
-                : ['f', T('detail.relFar'), '#4a5568'];
-            html += '<div class="mx-row">' +
-                '<span class="name">' + esc(n.name) + '</span>' +
-                '<span class="mx-tag ' + tag[0] + '">' + esc(tag[1]) + '</span>' +
-                '<span class="mx-score">' + s.toFixed(2) + '</span>' +
-                '<span class="mx-bar"><span class="mx-fill" style="width:' + Math.max(2, Math.min(100, s / 2 * 100)) +
-                '%;background:' + tag[2] + '"></span></span></div>';
-          }
-          if (unscored.length) {
-            html += '<details class="judge"><summary>' + esc(Tf('detail.relUnscoredN', { n: unscored.length })) + '</summary>';
+          for (const n of scored) html += mxScored(n);   // 首屏服务端已截前 3 条；全量态全部平铺
+          if (!full && (mx.total || 0) > ns.length) {
+            // 首屏：未返回的其余条目（已评+未评）折叠，点击再查全量（单次请求，回来平铺）
+            html += '<details class="judge" id="mx-more"><summary>' +
+                esc(Tf('detail.relMore', { n: mx.total - ns.length })) + '</summary></details>';
+          } else if (full && unscored.length) {
+            // 全量态：未评邻居保持折叠组
+            html += '<details class="judge"><summary>' +
+                esc(Tf('detail.relUnscoredN', { n: unscored.length })) + '</summary>';
             for (const n of unscored) {
               html += '<div class="mx-row"><span class="name">' + esc(n.name) + '</span>' +
                   '<span class="mx-tag n">' + esc(T('detail.relNone')) + '</span>' +
@@ -1854,6 +2080,8 @@
         }
       }
       host.innerHTML = html;
+      const more = host.querySelector('#mx-more');
+      if (more) more.querySelector('summary').onclick = () => loadMatrixPanel(name, true);
     } catch (e) {
       if (state.mName === name) {
         host.innerHTML = '<div class="mx-head">' + esc(T('detail.matrix')) + '</div>' +
@@ -1916,7 +2144,7 @@
       await loadSubjects(true);
       renderSubjects();
     } catch (e) {
-      $('#tab-subjects').innerHTML = '<div style="color:#f87171;padding:12px">' + esc(e.message) + '</div>';
+      $('#tab-subjects').innerHTML = '<div style="color:#d92d20;padding:12px">' + esc(e.message) + '</div>';
     }
   }
 
@@ -1965,7 +2193,7 @@
     });
     el.querySelectorAll('.subj-del').forEach(b => b.onclick = async () => {
       const s = subjectsCache[+b.dataset.s];
-      if (!confirm(Tf('subj.delConfirm', { name: s.name }))) return;
+      if (!await confirmDialog(Tf('subj.delConfirm', { name: s.name }))) return;
       const nodes = (s.nodes || []).slice();   // 先取承载节点：删除后缓存里查不到
       try {
         await apiSend(T0() + '/subjects', 'POST', { action: 'delete', name: s.name });
@@ -1992,7 +2220,7 @@
     el.querySelectorAll('.subj-node').forEach(a => a.onclick = () => selectNode(a.dataset.n));   // selectNode 内部已 showTab('detail')
     const zb = el.querySelector('.subj-zone');
     if (zb) zb.onclick = async () => {
-      if (!confirm('把第一层重组为分区层？有主语节点收入对应分区，其余收入无主语节点（幂等操作，可反复执行）')) return;
+      if (!await confirmDialog('把第一层重组为分区层？有主语节点收入对应分区，其余收入无主语节点（幂等操作，可反复执行）')) return;
       try {
         const d = await apiSend(T0() + '/subject-restructure', 'POST', {});
         const zones = (d.zones || []).map(z => z.name + '(' + z.children + ')').join('、');
@@ -2002,14 +2230,45 @@
     };
   }
 
-  // ── 模型选择栏（全局后端/模型，对所有表生效）───────────────────
+  // ── 模型弹窗（菜单「模型」）：全局后端/模型，对所有表生效 ──────
 
-  async function initModelBar() {
-    if (state.modelBarInit) return;
-    state.modelBarInit = true;
-    $('#provider').onchange = () => loadModels($('#provider').value, null);
-    $('#modelFilter').oninput = applyModelFilter;
-    $('#model').onchange = switchModel;
+  async function openModelDialog() {
+    const ov = openOverlay(
+      '<div class="dialog">' +
+      '  <h3>' + esc(T('model.dlgTitle')) + '</h3>' +
+      '  <div class="dlg-note">' + esc(T('model.dlgNote')) + '</div>' +
+      '  <label>' + esc(T('hdr.providerTitle')) + '</label>' +
+      '  <div class="ctl" style="width:100%"><select id="provider" style="flex:1">' +
+      '    <option value="jev">jev</option><option value="openrouter">openrouter</option>' +
+      '    <option value="bailian">百炼</option><option value="mock">mock</option></select></div>' +
+      '  <label>' + esc(T('model.filterLabel')) + '</label>' +
+      '  <div class="ctl" style="width:100%"><input id="modelFilter" style="flex:1" placeholder="' + esc(T('hdr.modelFilterPh')) + '"></div>' +
+      '  <label>' + esc(T('hdr.modelTitle')) + '</label>' +
+      '  <div class="ctl" style="width:100%"><select id="model" style="flex:1"></select></div>' +
+      '  <label>' + esc(T('hdr.growthModelTitle')) + '</label>' +
+      '  <div class="ctl" style="width:100%"><select id="growthModel" style="flex:1"></select></div>' +
+      '  <div class="actions"><button class="btn" id="md-close">' + esc(T('dlg.close')) + '</button></div>' +
+      '</div>');
+    const $ov = s => ov.querySelector(s);
+    $ov('#provider').onchange = () => loadModels(ov, $ov('#provider').value, null);
+    $ov('#modelFilter').oninput = () => applyModelFilter(ov);
+    $ov('#model').onchange = () => switchModel(ov);
+    $ov('#growthModel').onchange = async () => {
+      const gsel = $ov('#growthModel');
+      const model = gsel.value;
+      if (!model) return;
+      gsel.disabled = true;
+      try {
+        await apiSend('/api/growth', 'POST', { model });
+        localStorage.setItem('sq-last-growth-model', model);   // 记住最后使用
+        toast(Tf('growth.modelSwitched', { model }));
+      } catch (e) {
+        toast(T('growth.switchFail') + ': ' + e, true);
+        try { await loadGrowthInto(ov); } catch (ignore) {}
+      }
+      gsel.disabled = false;
+    };
+    $ov('#md-close').onclick = () => ov.remove();
     try {
       const cur = await api('/api/model');
       // 记忆上次最后使用的后端/模型（localStorage）：服务端重启丢运行时状态时也默认回显上次选择，
@@ -2017,14 +2276,14 @@
       const mem = readLastModel();
       let provider = cur.provider, model = cur.model;
       if (mem && mem.provider && mem.model) {
-        $('#provider').value = mem.provider;
-        if ($('#provider').value === mem.provider) { provider = mem.provider; model = mem.model; }
-        else $('#provider').value = provider;
+        $ov('#provider').value = mem.provider;
+        if ($ov('#provider').value === mem.provider) { provider = mem.provider; model = mem.model; }
+        else $ov('#provider').value = provider;
       } else {
-        $('#provider').value = provider;
+        $ov('#provider').value = provider;
       }
-      await loadModels(provider, model);
-      const sel = $('#model');
+      await loadModels(ov, provider, model);
+      const sel = $ov('#model');
       if (model && ![...sel.options].some(o => o.value === model)) {
         const o = document.createElement('option');
         o.value = model;
@@ -2035,15 +2294,16 @@
       if (model && model !== cur.model) {
         try { await apiSend('/api/model', 'POST', { provider, model }); } catch (e) { /* 切回失败：下次手选覆盖 */ }
       }
-    } catch (e) { /* 选择栏维持空态，不影响表 */ }
+    } catch (e) { /* 下拉维持空态，不影响表 */ }
+    try { await loadGrowthInto(ov); } catch (e) { /* 老服务无 /api/growth：下拉保持空态 */ }
   }
 
   function readLastModel() {
     try { return JSON.parse(localStorage.getItem('sq-last-model') || 'null'); } catch (e) { return null; }
   }
 
-  async function loadModels(provider, current) {
-    const sel = $('#model');
+  async function loadModels(ov, provider, current) {
+    const sel = ov.querySelector('#model');
     sel.innerHTML = '<option value="">' + esc(T('model.loading')) + '</option>';
     try {
       const d = await api('/api/models?provider=' + encodeURIComponent(provider));
@@ -2059,7 +2319,7 @@
         o.textContent = m.id + (m.free ? T('model.free') : '') + (m.decisions ? ' ⚡' : '');
         sel.appendChild(o);
       }
-      applyModelFilter();
+      applyModelFilter(ov);   // 弹窗作用域：筛选框/模型下拉都在弹窗里
       // 只有页面初始恢复「当前活跃模型」才回显选中；切 provider 一律停在占位——
       // 必须显式选一次模型（触发 change → POST /api/model）才真正热切换，
       // 避免程序赋值不触发 change 造成的"看起来选了、实际后端没切"假象
@@ -2070,9 +2330,9 @@
     }
   }
 
-  function applyModelFilter() {
-    const kw = $('#modelFilter').value.trim().toLowerCase();
-    const sel = $('#model');
+  function applyModelFilter(ov) {
+    const kw = ov.querySelector('#modelFilter').value.trim().toLowerCase();
+    const sel = ov.querySelector('#model');
     const cur = sel.value;
     for (const o of sel.options) {
       if (!kw) { o.style.display = ''; continue; }
@@ -2086,37 +2346,50 @@
     }
   }
 
-  async function switchModel() {
-    const provider = $('#provider').value;
-    const model = $('#model').value;
+  async function switchModel(ov) {
+    const sel = ov.querySelector('#model');
+    const provider = ov.querySelector('#provider').value;
+    const model = sel.value;
     if (!model) return;
-    $('#model').disabled = true;
+    sel.disabled = true;
     try {
       const out = await apiSend('/api/model', 'POST', { provider, model });
       localStorage.setItem('sq-last-model', JSON.stringify({ provider, model }));   // 记住最后使用
       toast(Tf('model.switched', { backend: out.backend, model: out.model }));
     } catch (e) {
       toast(T('model.switchFail') + ': ' + e, true);
-      await loadModels(provider, null);
+      await loadModels(ov, provider, null);
     }
-    $('#model').disabled = false;
+    sel.disabled = false;
   }
 
   // ── 生长控制（🌱 开关 + openrouter 生成模型下拉；运行时热改，重启回 growth.* 配置值）──
 
   function paintGrowthToggle() {
     const tg = $('#growthToggle');
-    tg.classList.toggle('growth-on', state.growthEnabled);
-    tg.title = T(state.growthEnabled ? 'growth.onTitle' : 'growth.offTitle');
+    if (!tg) return;   // 开关在设置弹窗参数页签里，弹窗未开时无元素可刷
+    tg.value = String(state.growthEnabled);   // 开/关下拉（与参数 bool 行同款），失败/刷新时回拉显示
   }
 
-  async function loadGrowth() {
+  // 设置弹窗「自生长」开关当前态（模型下拉在模型弹窗里）
+  async function loadGrowthState() {
     const d = await api('/api/growth');
-    $('#growthToggle').style.display = '';
-    $('#growthModel').style.display = '';
     state.growthEnabled = !!d.enabled;
     paintGrowthToggle();
-    const sel = $('#growthModel');
+    return d;
+  }
+
+  // 模型弹窗：填充生长模型下拉（记忆上次最后使用的生成模型，静默切回）
+  async function loadGrowthInto(ov) {
+    const sel = ov.querySelector('#growthModel');
+    sel.innerHTML = '<option value="">' + esc(T('model.loading')) + '</option>';   // upstream 首拉可能较慢：先给加载占位
+    let d;
+    try {
+      d = await api('/api/growth');
+    } catch (e) {
+      sel.innerHTML = '<option value="">' + esc(T('model.unavailable')) + '</option>';
+      throw e;   // 调用方 catch 继续兜（老服务无 /api/growth 分支）
+    }
     sel.innerHTML = '';
     for (const m of (d.models || [])) {
       const o = document.createElement('option');
@@ -2140,6 +2413,18 @@
       }
     }
     if (d.source === 'fallback') toast(T('model.fallback'));
+  }
+
+  // 设置弹窗「自生长」开关切换（运行时热改，重启回 growth.* 配置值）
+  async function switchGrowth(to) {
+    try {
+      const out = await apiSend('/api/growth', 'POST', { enabled: to });
+      state.growthEnabled = !!out.enabled;
+      toast(T(out.enabled ? 'growth.switchedOn' : 'growth.switchedOff'));
+    } catch (e) {
+      toast(T('growth.switchFail') + ': ' + e, true);
+    }
+    paintGrowthToggle();   // 成功对齐服务端值，失败回拉 select 显示
   }
 
   // ── 动作追踪（🔎 开关 + 动作流页签轮询；全局内存态，重启回关）─────────
@@ -2168,8 +2453,8 @@
 
   function paintTraceToggle() {
     const tg = $('#traceToggle');
-    tg.classList.toggle('growth-on', state.trace.enabled);
-    tg.title = T(state.trace.enabled ? 'trace.onTitle' : 'trace.offTitle');
+    if (!tg) return;   // 开关在设置弹窗参数页签里，弹窗未开时无元素可刷
+    tg.value = String(state.trace.enabled);   // 开/关下拉（与参数 bool 行同款）
   }
 
   // ── 等待进度圈开关（头栏 ⏳）：开=落位/检索等待期间轮询动作流显示进度圈与事件；关=恢复静态提示文案。
@@ -2178,20 +2463,12 @@
   try { qProgEnabled = localStorage.getItem('sq-qprog') !== 'off'; } catch (e) { /* 隐私模式无 localStorage：保持默认开 */ }
   function paintQProgToggle() {
     const tg = $('#qprogToggle');
-    tg.classList.toggle('growth-on', qProgEnabled);
-    tg.title = T(qProgEnabled ? 'qprog.onTitle' : 'qprog.offTitle');
+    if (!tg) return;   // 开关在设置弹窗参数页签里，弹窗未开时无元素可刷
+    tg.value = String(qProgEnabled);   // 开/关下拉（与参数 bool 行同款）
   }
-  $('#qprogToggle').onclick = () => {
-    qProgEnabled = !qProgEnabled;
-    try { localStorage.setItem('sq-qprog', qProgEnabled ? 'on' : 'off'); } catch (e) { /* 同上：内存态 */ }
-    paintQProgToggle();
-    toast(T(qProgEnabled ? 'qprog.switchedOn' : 'qprog.switchedOff'));
-  };
-  paintQProgToggle();
 
-  async function loadTrace() {
-    $('#traceToggle').style.display = '';
-    paintTraceToggle();
+  // 动作追踪当前态：进表时与设置弹窗打开时拉取
+  async function loadTraceState() {
     try {
       const d = await api('/api/trace');
       state.trace.enabled = !!d.enabled;
@@ -2200,11 +2477,11 @@
     } catch (e) { /* 状态拿不到不影响主链路 */ }
   }
 
-  $('#traceToggle').onclick = async () => {
+  // 设置弹窗「动作追踪」开关切换（全局内存态，重启回关）
+  async function switchTrace(enabled) {
     try {
-      const out = await apiSend('/api/trace', 'POST', { enabled: !state.trace.enabled });
+      const out = await apiSend('/api/trace', 'POST', { enabled });
       state.trace.enabled = !!out.enabled;
-      paintTraceToggle();
       toast(T(out.enabled ? 'trace.switchedOn' : 'trace.switchedOff'));
       if (state.trace.enabled) {
         traceCache = [];   // 开启即清空缓存，从当前轮询起拉（不回灌历史）
@@ -2219,7 +2496,8 @@
     } catch (e) {
       toast(T('trace.switchFail') + ': ' + e, true);
     }
-  };
+    paintTraceToggle();   // 成功对齐服务端值，失败回拉 select 显示
+  }
 
   function startTracePoll() {
     if (state.trace.timer) return;
@@ -2229,40 +2507,74 @@
     if (state.trace.timer) { clearTimeout(state.trace.timer); state.trace.timer = null; }
   }
 
-  // ── 参数/提示词控制台（⚙）：页签切换；参数页拉 /api/params 渲染 paramRow，提示词页拉 /api/prompts
-  // 渲染折叠编辑行；悬停行显示作用说明；保存把改动项 POST 回服务端 → 写回配置/提示词文件 →
-  // 参数热载生效（≤2s），提示词判定组立即重铺、生成器组下次生成生效 ─────────────────
-  $('#paramsBtn').onclick = () => openConsolePanel('params');
+  // ── 设置弹窗（菜单「设置」）：开关区（自生长/动作追踪/等待进度圈 + 表内门控）+ 参数/提示词页签 ──
 
-  async function openConsolePanel(tab) {
+  function openSettingsDialog(tab) {
+    const ov = openOverlay(
+      '<div class="dialog" id="settingsPanel">' +
+      '  <h3>' + esc(T('set.title')) + '</h3>' +
+      '  <div class="p-tabs">' +
+      '    <button class="btn p-tab' + (tab === 'prompts' ? '' : ' active') + '" data-tab="params">' + esc(T('set.tabParams')) + '</button>' +
+      '    <button class="btn p-tab' + (tab === 'prompts' ? ' active' : '') + '" data-tab="prompts">' + esc(T('set.tabPrompts')) + '</button>' +
+      '  </div>' +
+      '  <div class="dlg-note" id="pDocNote"></div>' +
+      '  <div class="p-scroll" id="pScroll"></div>' +
+      '  <div class="p-foot">' +
+      '    <span class="p-note" id="pFootNote"></span>' +
+      '    <button class="btn primary" id="pSave">保存</button>' +
+      '    <button class="btn" id="pClose">关闭</button>' +
+      '  </div>' +
+      '</div>');
+    // 先渲染页签区（开关按本地状态画）：打开即时无卡顿；开关真实态异步拉回，load*State 内部 paint 回刷 select 显示
+    renderSettingsTab(ov, tab);
+    Promise.allSettled([loadGrowthState(), loadTraceState()]);
+  }
+
+  // 设置弹窗页签区（原 ⚙ 控制台）：参数页拉 /api/params 渲染 paramRow，提示词页拉 /api/prompts
+  // 渲染折叠编辑行；悬停行显示作用说明；保存把改动项 POST 回服务端 → 写回配置/提示词文件 →
+  // 参数热载生效（≤2s），提示词判定组立即重铺、生成器组下次生成生效
+  async function renderSettingsTab(ov, tab) {
     let d;
     try { d = await api(tab === 'prompts' ? '/api/prompts' : '/api/params'); }
     catch (e) { toast('清单加载失败: ' + e, true); return; }
     const orig = {};   // key→打开时值：保存只发改动项
     const isPrompt = tab === 'prompts';
-    const ov = openOverlay(
-      '<div class="dialog" id="paramsPanel">' +
-      '  <h3>⚙ 控制台</h3>' +
-      '  <div class="p-tabs">' +
-      '    <button class="btn p-tab' + (isPrompt ? '' : ' active') + '" data-tab="params">参数</button>' +
-      '    <button class="btn p-tab' + (isPrompt ? ' active' : '') + '" data-tab="prompts">提示词</button>' +
-      '  </div>' +
-      '  <div class="dlg-note">' + esc(d.note || '') +
-      (d.file ? '<br>' + (isPrompt ? '提示词文档' : '配置文档') + '：<code>' + esc(d.file) + '</code> · 悬停任一行显示作用说明；改动项标 ●。</div>' : '</div>') +
-      '  <div class="p-scroll" id="pScroll"></div>' +
-      '  <div class="p-foot">' +
-      '    <span class="p-note">' + (isPrompt
-        ? '「判定组」保存后立即重铺全部表；「树级规则」置换仍等于默认文本的表；「生成器组」下次生成即生效。'
-        : '「热载」保存即生效（≤2s）；「进程级」组锁定不可改，重启生效。') + '</span>' +
-      '    <button class="btn primary" id="pSave">保存</button>' +
-      '    <button class="btn" id="pClose">关闭</button>' +
-      '  </div>' +
-      '</div>');
+    ov.querySelector('#pDocNote').innerHTML = esc(d.note || '') +
+      (d.file ? '<br>' + (isPrompt ? '提示词文档' : '配置文档') + '：<code>' + esc(d.file) + '</code> · 悬停任一行显示作用说明；改动项标 ●。' : '');
+    ov.querySelector('#pFootNote').textContent = isPrompt
+      ? '「判定组」保存后立即重铺全部表；「树级规则」置换仍等于默认文本的表；「生成器组」下次生成即生效。'
+      : '「热载」保存即生效（≤2s）；「进程级」组锁定不可改，重启生效。';
     const scroll = ov.querySelector('#pScroll');
-    scroll.innerHTML = (d.groups || []).map(g =>
+    // 参数页签最前的「全局开关」分组：自生长 / 动作追踪 / 等待动态，行结构与控件与参数行完全同款（开/关下拉）
+    const swRow = (id, key, label, desc, on) =>
+      '<div class="p-item" title="' + esc(desc) + '"><span class="p-label">' + esc(label) + '</span>' +
+      '<span class="p-key">' + esc(key) + '</span><span class="p-tag hot">' + esc(T('set.global')) + '</span>' +
+      '<select id="' + id + '"><option value="true"' + (on ? ' selected' : '') + '>' + esc(T('set.on')) + '</option>' +
+      '<option value="false"' + (!on ? ' selected' : '') + '>' + esc(T('set.off')) + '</option></select></div>';
+    const swHtml = isPrompt ? '' :
+      '<div class="p-group"><div class="p-group-title">' + esc(T('set.swTitle')) + '</div>' +
+      swRow('growthToggle', 'growth', T('set.growth'), T('set.growthHint'), state.growthEnabled) +
+      swRow('traceToggle', 'trace', T('set.traceLog'), T('set.traceHint'), state.trace.enabled) +
+      swRow('qprogToggle', 'qprog', T('set.qprog'), T('set.qprogHint'), qProgEnabled) +
+      '</div>';
+    scroll.innerHTML = swHtml + (d.groups || []).map(g =>
       '<div class="p-group"><div class="p-group-title">' + esc(g.name || '') + '</div>' +
       (g.items || []).map(it => isPrompt ? promptRow(it, orig) : paramRow(it, orig)).join('') + '</div>').join('');
-    ov.querySelectorAll('.p-tab').forEach(b => { b.onclick = () => { ov.remove(); openConsolePanel(b.dataset.tab); }; });
+    if (!isPrompt) {
+      // 开关接线（开/关下拉 change 与参数行同语义；失败由 switch 函数回拉 select 显示）
+      const gtb = scroll.querySelector('#growthToggle'), trb = scroll.querySelector('#traceToggle'), qpb = scroll.querySelector('#qprogToggle');
+      gtb.onchange = () => switchGrowth(gtb.value === 'true');
+      trb.onchange = () => switchTrace(trb.value === 'true');
+      qpb.onchange = () => {
+        qProgEnabled = qpb.value === 'true';
+        try { localStorage.setItem('sq-qprog', qProgEnabled ? 'on' : 'off'); } catch (e) { /* 同上：内存态 */ }
+        toast(T(qProgEnabled ? 'qprog.switchedOn' : 'qprog.switchedOff'));
+      };
+    }
+    ov.querySelectorAll('.p-tab').forEach(b => {
+      b.classList.toggle('active', b.dataset.tab === tab);
+      b.onclick = () => renderSettingsTab(ov, b.dataset.tab);
+    });
     const mark = inp => {   // 改动标记 ●：当前值 ≠ 打开时值才亮（trim 比对，参数/提示词两页签共用）
       const row = inp.closest('.p-item, .pr-item');
       if (!row) return;
@@ -2270,8 +2582,8 @@
       const o = String(orig[inp.dataset.key] == null ? '' : orig[inp.dataset.key]).trim();
       row.querySelector('.p-changed').style.display = v !== o ? '' : 'none';
     };
-    scroll.addEventListener('input', e => { if (e.target.dataset && e.target.dataset.key) mark(e.target); });
-    scroll.addEventListener('change', e => { if (e.target.dataset && e.target.dataset.key) mark(e.target); });
+    scroll.oninput = e => { if (e.target.dataset && e.target.dataset.key) mark(e.target); };   // 属性赋值覆盖式绑定：页签切换不叠加
+    scroll.onchange = e => { if (e.target.dataset && e.target.dataset.key) mark(e.target); };
     ov.querySelector('#pClose').onclick = () => ov.remove();
     ov.querySelector('#pSave').onclick = async () => {
       const updates = {};
@@ -2288,11 +2600,10 @@
           return;
         }
         toast('已保存 ' + n + ' 项' + (isPrompt ? '，提示词已重铺生效' : '，热载生效中（≤2s）'));
-        ov.remove();
         if (n > 0 && !isPrompt && state.tid) {
-          try { const t = await api(T0()); state.tinfo = t; renderStats(t.meta); } catch (e) { /* 头栏门控同步失败不影响保存 */ }
+          try { const t = await api(T0()); state.tinfo = t; renderStats(t.meta); } catch (e) { /* 门控同步失败不影响保存 */ }
         }
-        if (n > 0) openConsolePanel(tab);   // 重开即刷新为最新值
+        if (n > 0) renderSettingsTab(ov, tab);   // 重渲染即刷新为最新值
       } catch (e) { toast('保存失败: ' + e, true); }
     };
   }
@@ -2419,7 +2730,7 @@
    * 恢复该会话开始前的全表状态（落位/生长/存量迁移一并撤销），成功后重进表刷新树。
    */
   async function rollbackSession(s) {
-    if (!window.confirm(Tf('trace.rbConfirm', { title: s.title || s.action }))) return;
+    if (!await confirmDialog(Tf('trace.rbConfirm', { title: s.title || s.action }))) return;
     try {
       const out = await apiSend(T0() + '/rollback', 'POST', { seq: s.seq });   // T0 已含 /api/t/<tid>，勿再重复拼接
       toast(T('trace.rbDone') + ' · ' + (out.docs ?? '') + ' docs');
@@ -2514,35 +2825,7 @@
     try { return JSON.stringify(JSON.parse(s), null, 2); } catch (e) { return s; }
   }
 
-  async function initGrowthBar() {
-    $('#growthToggle').onclick = async () => {
-      try {
-        const out = await apiSend('/api/growth', 'POST', { enabled: !state.growthEnabled });
-        state.growthEnabled = !!out.enabled;
-        paintGrowthToggle();
-        toast(T(out.enabled ? 'growth.switchedOn' : 'growth.switchedOff'));
-      } catch (e) {
-        toast(T('growth.switchFail') + ': ' + e, true);
-      }
-    };
-    $('#growthModel').onchange = async () => {
-      const model = $('#growthModel').value;
-      if (!model) return;
-      $('#growthModel').disabled = true;
-      try {
-        await apiSend('/api/growth', 'POST', { model });
-        localStorage.setItem('sq-last-growth-model', model);   // 记住最后使用
-        toast(Tf('growth.modelSwitched', { model }));
-      } catch (e) {
-        toast(T('growth.switchFail') + ': ' + e, true);
-        try { await loadGrowth(); } catch (ignore) {}
-      }
-      $('#growthModel').disabled = false;
-    };
-    try {
-      await loadGrowth();
-    } catch (e) { /* 老服务无 /api/growth：隐藏生长控件，不影响其他功能 */ }
-  }
+  // 生长开关/模型切换（原头栏控件，现移入设置弹窗与模型弹窗）
 
   // ── 控制台（add 落位：单条/批量子模式 / search 检索；批量空行分隔，统一走 addBatch）──
 
@@ -2585,13 +2868,15 @@
   }
 
   // ── 等待进度圈：add/quest 等待期间轮询本表动作流增量（?since=游标），每条新事件在列表逐行追加
-  //  （序号+简称+一句话概括，依次全部可见，限高滚动跟随最新）+ 圆环按事件条数平滑推进；
+  //  （序号+简称+一句话概括，依次全部可见，不限高跟随最新）+ 圆环按事件条数平滑推进；
+  //  baseCursor 基线取「主请求发出前」的全局游标（runConsole 预拉传入）：检索等快请求的事件
+  //  在首轮轮询前就写完，不预拉会被首轮 maxSeq 基线整段吃掉（表现为 search 无动作流）；
   //  无事件时按时间保底慢推；响应到达跳 100% 停留一瞬再渲染结果——
   //  事件流是开放集合（总步数未知），百分比是推进感仿真而非精确分步 ──
   const RING_LEN = 97.4;   // 圆环周长（r=15.5）
   let qProg = null;        // {cursor, pct, timer, el, evCount, lastEvAt}
 
-  function qProgressStart(out, label) {
+  function qProgressStart(out, label, baseCursor) {
     qProgressStop();
     out.innerHTML = '<div class="q-progress">'
       + '<div class="q-head">'
@@ -2601,7 +2886,7 @@
       + '<span class="q-ring-text">' + esc(label) + '</span>'
       + '</div>'
       + '<div class="q-evlist"></div></div>';
-    qProg = { cursor: Number.MAX_SAFE_INTEGER, pct: 0, timer: null,
+    qProg = { cursor: baseCursor == null ? Number.MAX_SAFE_INTEGER : baseCursor, pct: 0, timer: null,
       el: out.querySelector('.q-progress'), evCount: 0, lastEvAt: Date.now() };
     qProg.timer = setTimeout(qProgressPoll, 400);
   }
@@ -2665,7 +2950,6 @@
         row.innerHTML = '<span class="q-ev-n">' + qProg.evCount + '</span>' + esc(line);
         list.appendChild(row);
         list.scrollTop = list.scrollHeight;   // 跟随最新事件
-        list.classList.toggle('overflow', list.scrollHeight > list.clientHeight + 2);   // 溢出才开顶部渐隐
       }
       const txt = qProg.el.querySelector('.q-ring-text');
       if (txt) txt.textContent = line;
@@ -2697,7 +2981,9 @@
     if (!text) { toast(T(consoleMode === 'add' ? 'q.emptyAdd' : 'q.emptySearch'), true); return; }
     const out = $('#q-out');
     if (qProgEnabled) {
-      qProgressStart(out, T(consoleMode === 'add' ? 'q.progAdd' : 'q.progQuest'));
+      let baseSeq = null;   // 预拉基线游标：快请求（检索）的事件在首轮轮询前就写完，不预拉会被首轮 maxSeq 基线整段吃掉
+      try { baseSeq = (await api(T0() + '/trace?since=' + Number.MAX_SAFE_INTEGER)).maxSeq; } catch (e) { /* 拉不到退回首轮自建 */ }
+      qProgressStart(out, T(consoleMode === 'add' ? 'q.progAdd' : 'q.progQuest'), baseSeq);
     } else {
       out.innerHTML = '<div class="loading">' + esc(T(consoleMode === 'add' ? 'q.loadingAdd' : 'q.loadingQuest')) + '</div>';
     }
@@ -2739,11 +3025,11 @@
     let d = await apiSend(T0() + '/quest', 'POST', { query: text });
     if (d.catScope && d.docFilter && d.docFilter.confirmRequired) {
       // 类目命中子树超预算（复用 confirmRequired 标志）：确认后全量返回（无 doc 过滤）
-      if (confirm(Tf('quest.catConfirm', { n: d.catScopeDocs || 0, node: d.catScope }))) {
+      if (await confirmDialog(Tf('quest.catConfirm', { n: d.catScopeDocs || 0, node: d.catScope }))) {
         d = await apiSend(T0() + '/quest', 'POST', { query: text, confirm: true });
       }
     } else if (d.docFilter && d.docFilter.confirmRequired) {
-      if (confirm(Tf('quest.dfConfirm', { n: d.docFilter.total || 0 }))) {
+      if (await confirmDialog(Tf('quest.dfConfirm', { n: d.docFilter.total || 0 }))) {
         d = await apiSend(T0() + '/quest', 'POST', { query: text, confirm: true });
       }
     }
@@ -2779,12 +3065,13 @@
         const grownParents = new Set();
         for (const r of (d.results || [])) {
           (r.leaves || []).forEach(l => hitLeaves.add(l));
-          if (r.growthStep && r.growthStep.kept > 0) {
-            grownParents.add(r.growthStep.parent);
-            const nb = (r.growthStep.branches || [{}])[0];
+          for (const gs of growthStepsOf(r)) {
+            if (gs.kept <= 0) continue;
+            grownParents.add(gs.parent);
+            const nb = (gs.branches || [{}])[0];
             grows.push(nb.name);
             evHtml += '<div class="q-step" style="color:#2dd4a7">🌿 ' +
-                esc(Tf('q.importGrow', { name: nb.name || '', parent: r.growthStep.parent })) + '</div>';
+                esc(Tf('q.importGrow', { name: nb.name || '', parent: gs.parent })) + '</div>';
           }
         }
         refreshLeafRows(hitLeaves);
@@ -2855,12 +3142,12 @@
         ? '<div>' + r.leaves.map(l => '<span class="chip">' + esc(l) + '</span>').join('') + '</div>'
         : '<div class="q-none">' + esc(T(state.mode === 'choice' ? 'add.noLeafChoice' : 'add.noLeafNoul')) + '</div>';
     html += traceHtml(r.steps || []);
-    html += growthHtml(r.growthStep);   // 数据驱动生长卡片：落兜底时树当场长新枝收编本条
+    html += growthStepsOf(r).map(growthHtml).join('');   // 数据驱动生长卡片：落兜底时树当场长新枝收编本条（按主语分组可多张）
     html += '<div class="q-meta" style="margin-top:10px">' + esc(d.stats || '') + '</div>';
     $('#q-out').innerHTML = html;
     renderStats(d);
     refreshLeafRows(r.leaves || []);
-    if (r.growthStep && r.growthStep.kept > 0) refreshNode(r.growthStep.parent).catch(() => {});
+    for (const gs of growthStepsOf(r)) if (gs.kept > 0) refreshNode(gs.parent).catch(() => {});
   }
 
   function renderAddBatch(d) {
@@ -2868,10 +3155,10 @@
     for (const r of (d.results || [])) {
       html += '<div style="margin-bottom:4px"><span class="doc-id">' + esc(r.id) + '</span>' +
           (r.leaves || []).map(l => '<span class="chip">' + esc(l) + '</span>').join('') + '</div>';
-      if (r.growthStep) html += growthHtml(r.growthStep);   // 该条落兜底触发生长：卡片挂在该条行下
+      for (const gs of growthStepsOf(r)) html += growthHtml(gs);   // 该条落兜底触发生长：卡片挂在该条行下（按主语分组可多张）
     }
     for (const f of (d.failed || [])) {
-      html += '<div class="q-step" style="color:#ef7d7d">' + esc(Tf('batch.rowFail', { index: f.index, error: f.error })) + '</div>';
+      html += '<div class="q-step" style="color:#d92d20">' + esc(Tf('batch.rowFail', { index: f.index, error: f.error })) + '</div>';
     }
     html += '<div class="q-meta" style="margin-top:10px">' + esc(d.stats || '') + '</div>';
     $('#q-out').innerHTML = html;
@@ -2880,11 +3167,14 @@
     const grownParents = new Set();
     for (const r of (d.results || [])) {
       (r.leaves || []).forEach(l => hitLeaves.add(l));
-      if (r.growthStep && r.growthStep.kept > 0) grownParents.add(r.growthStep.parent);
+      for (const gs of growthStepsOf(r)) if (gs.kept > 0) grownParents.add(gs.parent);
     }
     refreshLeafRows(hitLeaves);
     for (const p of grownParents) refreshNode(p).catch(() => {});
   }
+
+  // 生长步骤归一：服务端按主语分组生长后一条落位可能产生多条 growthStep（数组）——统一成列表供各读点遍历
+  const growthStepsOf = r => Array.isArray(r.growthStep) ? r.growthStep : (r.growthStep ? [r.growthStep] : []);
 
   // 生长卡片：add 落兜底且树当场长了新分支收编本条（growthStep 由服务端在 add/addBatch 里编排生成）
   function growthHtml(gs) {
@@ -2949,8 +3239,6 @@
 
   route();
   applyI18n();
-  initModelBar();
-  initGrowthBar();
 </script>
 </body>
 </html>

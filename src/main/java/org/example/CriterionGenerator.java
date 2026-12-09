@@ -108,6 +108,7 @@ public interface CriterionGenerator {
         private final String subjectProfileTemplate;   // prompt.subject.profile 内容（构造时读取；null=画像生成/融合禁用）
         private final String subjectRulesTemplate;   // growth.subject.rules 内容（构造时读取；null=路径未配，subject 段整块不出现）
         private final int maxTokens;           // growth.maxTokens（<=0 = 不发 max_tokens，沿用模型默认）
+        private final int profileMaxChars;     // subject.profile.maxChars（渲染画像提示词时替换 {maxChars} 占位符）
         private final String thinking;         // growth.thinking（none/low/medium/high；空白 = 不发 reasoning）
         private final String traceTag;         // 动作流归属表 id（viz 🔎 追踪按表过滤）
 
@@ -118,7 +119,7 @@ public interface CriterionGenerator {
         public OpenRouterGenerator(String url, String model, String apiKey, int timeoutMs, String promptPath,
                                    int maxTokens, String thinking, String extendPath,
                                    String traceTag, String reducePath, String reduceFixPath,
-                                   String subjectProfilePath, String subjectRulesPath) {
+                                   String subjectProfilePath, String subjectRulesPath, int profileMaxChars) {
             this.url = url;
             this.model = model;
             this.apiKey = apiKey;
@@ -137,6 +138,7 @@ public interface CriterionGenerator {
             this.maxTokens = maxTokens;
             this.thinking = thinking != null && !thinking.trim().isEmpty() ? thinking.trim() : null;
             this.traceTag = traceTag;
+            this.profileMaxChars = profileMaxChars;
         }
 
         public GrowthResult generate(String parentName, String parentAdd,
@@ -216,7 +218,8 @@ public interface CriterionGenerator {
                     .replace("{subject}", subjectName)
                     .replace("{profile}", profile == null || profile.trim().isEmpty()
                             ? "（尚无——从下方新增内容概括）" : profile)
-                    .replace("{docs}", ds.length() == 0 ? "（无）\n" : ds.toString());
+                    .replace("{docs}", ds.length() == 0 ? "（无）\n" : ds.toString())
+                    .replace("{maxChars}", String.valueOf(profileMaxChars));
             PostOutcome po = postForContent("subject-profile", subjectName, prompt);
             Map<String, Object> d = new java.util.LinkedHashMap<String, Object>();
             d.put("kind", "subject-profile");
