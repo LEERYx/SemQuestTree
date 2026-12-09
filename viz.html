@@ -128,7 +128,7 @@
   .d-more { text-align: center; padding: 8px 0; font-size: 12.5px; color: #2563eb;
     cursor: pointer; border: 1px dashed #c9d9ff; border-radius: 8px; }
   .d-more:hover { border-color: #2563eb; background: #f5f8ff; }
-  /* ── 读档弹窗：存档行（名称+时间+表数，点击恢复） ── */
+  /* ── 读档弹窗：存档行（名称+时间+备注，点击恢复；铅笔改备注、叉删除） ── */
   #rst-list { max-height: 56vh; overflow: auto; }
   .rst-item { display: flex; align-items: center; gap: 10px; padding: 9px 12px;
     border: 1px solid #e4e7ec; border-radius: 8px; margin-bottom: 6px; cursor: pointer; }
@@ -136,8 +136,16 @@
   .rst-item .r-main { flex: 1; min-width: 0; }
   .rst-item .r-name { font-size: 13px; color: #1f2733; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rst-item .r-sub { font-size: 11px; color: #949daa; font-family: ui-monospace, Menlo, monospace; margin-top: 2px; }
-  .rst-item .r-cnt { flex: none; font-size: 11px; color: #2563eb; background: #eef3ff;
-    border: 1px solid #c9d9ff; border-radius: 9px; padding: 1px 8px; }
+  .rst-item .r-note { font-size: 11px; color: #8a93a3; margin-top: 2px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rst-item .r-note.empty { color: #c0c7d2; }
+  .rst-item .r-note-inp { font-size: 12px; padding: 3px 8px; border: 1px solid #c9d9ff;
+    border-radius: 6px; width: 100%; max-width: 220px; font-family: inherit; box-sizing: border-box; }
+  .rst-item .r-ops { flex: none; display: flex; gap: 2px; }
+  .rst-item .r-btn { border: none; background: transparent; cursor: pointer; font-size: 13px;
+    color: #949daa; padding: 4px 7px; border-radius: 6px; line-height: 1; font-family: inherit; }
+  .rst-item .r-btn:hover { background: #eef1f5; color: #1f2733; }
+  .rst-item .r-btn.r-del:hover { background: #fdecec; color: #d64545; }
   .menu { position: fixed; background: #ffffff; border: 1px solid #e4e7ec;
     border-radius: 8px; padding: 4px; z-index: 50; box-shadow: 0 8px 24px rgba(16,24,40,.12); }
   .menu div { padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; color: #3c4657; }
@@ -513,10 +521,12 @@
       'menu.archive': '存档', 'menu.restore': '读档',
       'hdr.editTbl': '改名', 'sb.tables': '表', 'dlg.close': '关闭',
       'nt.title': '新建表', 'nt.dlgNote': '分支方式建表时定死，后续不可切换；备注可选。',
-      'arch.title': '存档', 'arch.note': '把当前全部表（结构与判据、落位内容、主语与增长记录）保存为一份快照，可随时在读档中恢复。',
-      'arch.nameLabel': '存档名称', 'arch.namePh': '自定义名称，留空用默认', 'arch.go': '保存存档', 'arch.defPrefix': '存档-',
-      'rst.title': '读档', 'rst.note': '选择存档，把全部表恢复到该时刻（当前状态将被覆盖）。',
-      'rst.empty': '当前未存档', 'rst.confirm': '恢复存档「{name}」将覆盖当前全部表，确认继续？',
+      'arch.title': '存档', 'arch.note': '把当前表（结构与判据、落位内容、主语与增长记录）保存为一份快照，可随时在读档中恢复。',
+      'arch.nameLabel': '存档名称', 'arch.namePh': '自定义名称，留空用默认', 'arch.noteLabel': '备注', 'arch.notePh': '备注（可选）',
+      'arch.go': '保存存档', 'arch.defPrefix': '存档-',
+      'rst.title': '读档', 'rst.note': '当前表的存档列表；读档把这张表恢复到该时刻（当前内容将被覆盖）。',
+      'rst.empty': '当前未存档', 'rst.confirm': '恢复存档「{name}」会把当前表覆盖为该时刻的内容，确认继续？',
+      'rst.editNote': '编辑备注', 'rst.delConfirm': '删除存档「{name}」？删除后不可恢复。',
       'model.dlgTitle': '模型', 'model.dlgNote': '决策后端与判定模型（全局生效，对所有表）；生长模型只管写判据。',
       'model.filterLabel': '筛选',
       'set.title': '设置',
@@ -667,8 +677,9 @@
       'toast.tblDeleted': '已删除表「{name}」',
       'toast.tblCreated': '已建表「{name}」（{mode}）— 右键 ROOT 开始建分支',
       'toast.tblCreateFail': '建表失败',
-      'toast.archSaved': '已存档「{name}」· {n} 张表', 'toast.archFail': '存档失败',
-      'toast.rstDone': '已读档「{name}」· 恢复 {n} 张表', 'toast.rstFail': '读档失败',
+      'toast.archSaved': '已存档「{name}」', 'toast.archFail': '存档失败',
+      'toast.rstDone': '已读档「{name}」', 'toast.rstFail': '读档失败',
+      'toast.noteSaved': '备注已更新', 'toast.arcDeleted': '存档已删除',
       'toast.openFail': '打开表失败', 'toast.saveFail': '修改失败', 'toast.delTableFail': '删表失败',
       'toast.loadFail': '加载失败',
       'model.pickPh': '— 选择模型 —', 'model.loading': '加载中…', 'model.unavailable': '列表不可用',
@@ -716,10 +727,12 @@
       'menu.archive': 'Archive', 'menu.restore': 'Restore',
       'hdr.editTbl': 'Rename', 'sb.tables': 'TABLES', 'dlg.close': 'Close',
       'nt.title': 'New Table', 'nt.dlgNote': 'Branching mode is fixed at creation; note is optional.',
-      'arch.title': 'Archive', 'arch.note': 'Save ALL tables (structure & criteria, placed docs, subjects, growth history) as one snapshot; restore anytime via Restore.',
-      'arch.nameLabel': 'Archive name', 'arch.namePh': 'Custom name; default if left empty', 'arch.go': 'Save archive', 'arch.defPrefix': 'Archive-',
-      'rst.title': 'Restore', 'rst.note': 'Pick an archive to restore ALL tables to that moment (current state will be overwritten).',
-      'rst.empty': 'No archives yet', 'rst.confirm': 'Restoring "{name}" will overwrite ALL current tables. Continue?',
+      'arch.title': 'Archive', 'arch.note': 'Save the current table (structure & criteria, placed docs, subjects, growth history) as one snapshot; restore anytime via Restore.',
+      'arch.nameLabel': 'Archive name', 'arch.namePh': 'Custom name; default if left empty', 'arch.noteLabel': 'Note', 'arch.notePh': 'Note (optional)',
+      'arch.go': 'Save archive', 'arch.defPrefix': 'Archive-',
+      'rst.title': 'Restore', 'rst.note': 'Archives of the current table; restoring reverts this table to that moment (current content will be overwritten).',
+      'rst.empty': 'No archives yet', 'rst.confirm': 'Restoring "{name}" overwrites the current table with that moment. Continue?',
+      'rst.editNote': 'Edit note', 'rst.delConfirm': 'Delete archive "{name}"? This cannot be undone.',
       'model.dlgTitle': 'Model', 'model.dlgNote': 'Decision backend and decision model (global, applies to all tables); the growth model only writes criteria.',
       'model.filterLabel': 'Filter',
       'set.title': 'Settings',
@@ -866,8 +879,9 @@
       'toast.tblDeleted': 'Table deleted "{name}"',
       'toast.tblCreated': 'Table created "{name}" ({mode}) — right-click ROOT to add branches',
       'toast.tblCreateFail': 'Create failed',
-      'toast.archSaved': 'Archived "{name}" · {n} tables', 'toast.archFail': 'Archive failed',
-      'toast.rstDone': 'Restored "{name}" · {n} tables', 'toast.rstFail': 'Restore failed',
+      'toast.archSaved': 'Archived "{name}"', 'toast.archFail': 'Archive failed',
+      'toast.rstDone': 'Restored "{name}"', 'toast.rstFail': 'Restore failed',
+      'toast.noteSaved': 'Note updated', 'toast.arcDeleted': 'Archive deleted',
       'toast.openFail': 'Failed to open table', 'toast.saveFail': 'Save failed', 'toast.delTableFail': 'Delete failed',
       'toast.loadFail': 'Load failed',
       'model.pickPh': '— pick a model —', 'model.loading': 'Loading…', 'model.unavailable': 'unavailable',
@@ -1008,6 +1022,8 @@
     $('#tblMode').style.display = 'none';
     $('#tblEdit').style.display = 'none';
     $('#traceNavBtn').disabled = true;   // 动作流菜单按钮只在表内可用，未进表置灰
+    $('#archiveBtn').disabled = true;    // 存档/读档按表隔离，只作用于当前表，未进表置灰
+    $('#restoreBtn').disabled = true;
     stopTracePoll();   // 回开始页：动作流轮询停（事件按表过滤，无当前表即无流可拉）
     $('#stats').textContent = '';
     $('#startView').style.display = '';
@@ -1195,10 +1211,13 @@
       '  <div class="dlg-note">' + esc(T('arch.note')) + '</div>' +
       '  <label>' + esc(T('arch.nameLabel')) + '</label>' +
       '  <input id="ar-name" value="' + esc(defArchiveName()) + '">' +
+      '  <label>' + esc(T('arch.noteLabel')) + '</label>' +
+      '  <input id="ar-note" placeholder="' + esc(T('arch.notePh')) + '">' +
       '  <div class="actions"><button class="btn" id="ar-cancel">' + esc(T('dlg.cancel')) + '</button>' +
       '  <button class="btn primary" id="ar-go">' + esc(T('arch.go')) + '</button></div>' +
       '</div>');
     const inp = ov.querySelector('#ar-name');
+    const noteInp = ov.querySelector('#ar-note');
     inp.focus();
     inp.select();
     ov.querySelector('#ar-cancel').onclick = () => ov.remove();
@@ -1206,9 +1225,9 @@
       const name = inp.value.trim() || defArchiveName();
       ov.querySelector('#ar-go').disabled = true;
       try {
-        const out = await apiSend('/api/archives', 'POST', { name });
+        const out = await apiSend('/api/archives', 'POST', { tid: state.tid, name, note: noteInp.value.trim() });
         ov.remove();
-        toast(Tf('toast.archSaved', { name: out.name, n: out.tables }));
+        toast(Tf('toast.archSaved', { name: out.name }));
       } catch (e) {
         toast(T('toast.archFail') + ': ' + e, true);
         ov.querySelector('#ar-go').disabled = false;
@@ -1219,7 +1238,7 @@
   async function openRestoreDialog() {
     let list = [];
     try {
-      list = await api('/api/archives');
+      list = await api('/api/archives?tid=' + encodeURIComponent(state.tid));
     } catch (e) {
       toast(T('toast.rstFail') + ': ' + e, true);
       return;
@@ -1236,33 +1255,90 @@
       return;
     }
     const box = ov.querySelector('#rst-list');
-    for (const a of list) {
-      const row = document.createElement('div');
-      row.className = 'rst-item';
-      row.innerHTML = '<div class="r-main"><div class="r-name">' + esc(a.name) + '</div>' +
-        '<div class="r-sub">' + esc(fmtTime(a.time)) + '</div></div>' +
-        '<span class="r-cnt">' + esc(String(a.tables)) + '</span>';
-      row.onclick = async () => {
-        if (!(await confirmDialog(Tf('rst.confirm', { name: a.name })))) return;
-        try {
-          const out = await apiSend('/api/archives/restore', 'POST', { id: a.id });
-          ov.remove();
-          toast(Tf('toast.rstDone', { name: out.name, n: out.restored }));
-          if (state.tid) {
-            const keep = await api('/api/tables');   // 读档后表清单已回到快照时刻
-            if (keep.some(t => t.id === state.tid)) {
-              openTable(state.tid);   // 当前表在存档中（同 ID 重建）：留在该表页并整体刷新视图（树/详情/侧栏）
-            } else {
-              location.hash = '#/';   // 当前表不在存档中（已被移除）：回开始页重选
-              loadTables();
-            }
-          } else loadTables();
-        } catch (e) {
-          toast(T('toast.rstFail') + ': ' + e, true);
+    for (const a of list) box.appendChild(archiveRow(ov, box, a));
+  }
+
+  // 存档行：名称+时间+备注，点击读档恢复；铅笔就地改备注，叉删除
+  function archiveRow(ov, box, a) {
+    const row = document.createElement('div');
+    row.className = 'rst-item';
+    row.innerHTML = '<div class="r-main"><div class="r-name">' + esc(a.name) + '</div>' +
+      '<div class="r-sub">' + esc(fmtTime(a.time)) + '</div>' +
+      '<div class="r-note' + (a.note ? '' : ' empty') + '">' + esc(a.note || T('card.noNote')) + '</div></div>' +
+      '<div class="r-ops"><button class="r-btn r-edit" title="' + esc(T('rst.editNote')) + '">✎</button>' +
+      '<button class="r-btn r-del">✕</button></div>';
+    row.onclick = async () => {
+      if (!(await confirmDialog(Tf('rst.confirm', { name: a.name })))) return;
+      try {
+        const out = await apiSend('/api/archives/restore', 'POST', { tid: state.tid, id: a.id });
+        ov.remove();
+        toast(Tf('toast.rstDone', { name: out.name }));
+        openTable(state.tid);   // 恢复的就是当前表：留在表页并整体刷新视图（树/详情/侧栏）
+      } catch (e) {
+        toast(T('toast.rstFail') + ': ' + e, true);
+      }
+    };
+    // 叉删除：确认后删该存档文件，行移除；删光显示空态并补关闭按钮
+    row.querySelector('.r-del').onclick = async (ev) => {
+      ev.stopPropagation();
+      if (!(await confirmDialog(Tf('rst.delConfirm', { name: a.name })))) return;
+      try {
+        await apiSend('/api/archives?tid=' + encodeURIComponent(state.tid) + '&id=' + encodeURIComponent(a.id), 'DELETE');
+        row.remove();
+        toast(T('toast.arcDeleted'));
+        if (!box.querySelector('.rst-item')) {
+          box.innerHTML = '<div class="d-none">' + esc(T('rst.empty')) + '</div>';
+          const act = document.createElement('div');
+          act.className = 'actions';
+          const btn = document.createElement('button');
+          btn.className = 'btn';
+          btn.textContent = T('dlg.close');
+          btn.onclick = () => ov.remove();
+          act.appendChild(btn);
+          box.parentElement.appendChild(act);
         }
+      } catch (e) {
+        toast(T('toast.rstFail') + ': ' + e, true);
+      }
+    };
+    // 铅笔改备注：备注行就地变输入框，回车保存 / Esc 取消
+    row.querySelector('.r-edit').onclick = (ev) => {
+      ev.stopPropagation();
+      const noteEl = row.querySelector('.r-note');
+      const editBtn = row.querySelector('.r-edit');
+      const delBtn = row.querySelector('.r-del');
+      editBtn.disabled = true;
+      delBtn.disabled = true;
+      const inp = document.createElement('input');
+      inp.className = 'r-note-inp';
+      inp.value = a.note || '';
+      const done = () => {
+        inp.remove();
+        editBtn.disabled = false;
+        delBtn.disabled = false;
       };
-      box.appendChild(row);
-    }
+      const save = async () => {
+        const note = inp.value.trim();
+        try {
+          await apiSend('/api/archives?tid=' + encodeURIComponent(state.tid) + '&id=' + encodeURIComponent(a.id), 'PUT', { note });
+          a.note = note;
+          noteEl.className = 'r-note' + (note ? '' : ' empty');
+          noteEl.textContent = note || T('card.noNote');
+          toast(T('toast.noteSaved'));
+        } catch (e) {
+          toast(T('toast.saveFail') + ': ' + e, true);
+        }
+        done();
+      };
+      inp.onkeydown = (e2) => {
+        if (e2.key === 'Enter') save();
+        if (e2.key === 'Escape') done();
+      };
+      noteEl.innerHTML = '';
+      noteEl.appendChild(inp);
+      inp.focus();
+    };
+    return row;
   }
 
   // ── 表内视图 ───────────────────────────────────────────────────
@@ -1285,6 +1361,8 @@
       mt.className = 'mode-tag ' + d.mode;
       mt.style.display = '';
       $('#traceNavBtn').disabled = false;
+      $('#archiveBtn').disabled = false;   // 存档/读档只在表内可用（按表隔离）
+      $('#restoreBtn').disabled = false;
       $('#startView').style.display = 'none';
       $('#tableView').style.display = '';
       document.title = d.name + ' · ' + T('app.titleShort');

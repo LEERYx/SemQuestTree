@@ -73,9 +73,12 @@ import java.util.concurrent.ThreadFactory;
  *                               磁盘实时读）/ 改提示词 {updates:{k:content}}（白名单校验+tmp+move 写回
  *                               提示词文件+立即重铺：判定组重铺全部表、树级规则置换落盘，生成器组
  *                               构造时读盘即生效）
- *   GET  /api/archives        → 存档清单 [{id,name,time,tables}]（时间倒序，坏文件跳过）
- *   POST /api/archives        → 全表存档 {name}：全部表按 persistTable 同款全量结构打包至 archives/&lt;id&gt;.json
- *   POST /api/archives/restore → 读档 {id}：存档内每表零模型回放重建替换现表，存档外的表连文件移除
+ *   GET  /api/archives?tid=X  → 该表存档清单 [{id,name,note,time}]（时间倒序，坏文件跳过）
+ *   POST /api/archives        → 存当前表快照 {tid,name?,note?}：按 persistTable 同款全量结构打包至
+ *                               archives/&lt;tid&gt;/&lt;aid&gt;.json（存档按表隔离，每表自己的存档集）
+ *   PUT  /api/archives?tid=X&amp;id=A → 改存档备注 {note}
+ *   DELETE /api/archives?tid=X&amp;id=A → 删除存档
+ *   POST /api/archives/restore → 读档 {tid,id}：该表零模型回放重建整体替换（表名/备注一并回到快照时刻）
  * </pre>
  *
  * <p>多表持久化在 tables/（server.tables，每表一个 &lt;id&gt;.json：{id, name, mode, note, createdAt,
@@ -191,7 +194,7 @@ public final class SemQuestServer {
 
         HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
         server.createContext("/", new StaticHandler(vizFile));
-        server.createContext("/api/tables", new TablesHandler(tables, cfg, backend, tablesDir));
+        server.createContext("/api/tables", new TablesHandler(tables, cfg, backend, tablesDir, archivesDir));
         server.createContext("/api/t/", new TableRouter(tables, cfg, backend, gstate));
         server.createContext("/api/models", new ModelsHandler(cfg, sel, timeoutMs));
         server.createContext("/api/model", new ModelHandler(cfg, backend, sel, gstate));
@@ -199,7 +202,7 @@ public final class SemQuestServer {
         server.createContext("/api/params", new ParamsHandler(cfg));
         server.createContext("/api/prompts", new PromptsHandler(cfg, tables));
         server.createContext("/api/trace", new TraceToggleHandler(tables));
-        server.createContext("/api/archives", new ArchiveHandler(tables, cfg, backend, tablesDir, archivesDir));
+        server.createContext("/api/archives", new ArchiveHandler(tables, cfg, backend, archivesDir));
         // 动作流默认开关：trace.enabled 配置项（默认开），运行时仍可在 viz 🔎 热切换，重启回到本配置
         Trace.setEnabled(!"false".equalsIgnoreCase(cfg.get("trace.enabled", "true").trim()));
         server.setExecutor(Executors.newFixedThreadPool(4));
@@ -770,13 +773,15 @@ public final class SemQuestServer {
         private final Config cfg;
         private final SwitchableBackend backend;
         private final Path tablesDir;
+        private final Path archivesDir;
 
         TablesHandler(ConcurrentHashMap<String, Table> tables, Config cfg,
-                      SwitchableBackend backend, Path tablesDir) {
+                      SwitchableBackend backend, Path tablesDir, Path archivesDir) {
             this.tables = tables;
             this.cfg = cfg;
             this.backend = backend;
             this.tablesDir = tablesDir;
+            this.archivesDir = archivesDir;
         }
 
         public void handle(HttpExchange ex) throws IOException {
@@ -871,6 +876,7 @@ public final class SemQuestServer {
                 synchronized (t) {   // 等在途动作出锁再删文件，防删后回写复活
                     deleteTableFiles(t);
                 }
+                deleteArchiveDir(archivesDir, id);   // 存档随表走：该表存档目录一并清掉，不留孤儿
                 System.out.println("[删表] 「" + t.name + "」(" + id + ")");
                 json(ex, 200, "{\"ok\":true,\"id\":" + Json.str(id) + "}");
                 return;
@@ -879,11 +885,24 @@ public final class SemQuestServer {
         }
     }
 
-    /** 表相关磁盘文件清理：主 JSON + 回退快照栈 + 相关度矩阵（删表与读档移除共用）。 */
+    /** 表相关磁盘文件清理：主 JSON + 回退快照栈 + 相关度矩阵（删表与读档重建共用）。 */
     private static void deleteTableFiles(Table t) throws IOException {
         Files.deleteIfExists(t.file);
         Files.deleteIfExists(Paths.get(t.file.toString() + ".snaps"));   // 快照栈一并清掉，防残留旧快照回灌鬼表
         Files.deleteIfExists(Paths.get(t.file.toString() + ".matrix"));   // 相关度矩阵文件一并清掉
+    }
+
+    /** 存档目录清理：archives/&lt;tid&gt;/ 下全部存档文件 + 目录（删表联动，存档随表走）。 */
+    private static void deleteArchiveDir(Path archivesDir, String tid) throws IOException {
+        Path dir = archivesDir.resolve(tid);
+        if (!Files.isDirectory(dir)) return;
+        DirectoryStream<Path> ds = Files.newDirectoryStream(dir);
+        try {
+            for (Path p : ds) Files.deleteIfExists(p);
+        } finally {
+            ds.close();
+        }
+        Files.deleteIfExists(dir);
     }
 
     /** 存档默认名：存档-yyyyMMdd-HHmm（前端留空时兜底）。 */
@@ -891,21 +910,20 @@ public final class SemQuestServer {
         return "存档-" + new SimpleDateFormat("yyyyMMdd-HHmm").format(new Date());
     }
 
-    /** GET /api/archives 存档清单；POST {name} 全表存档；POST /api/archives/restore {id} 读档恢复全表。 */
+    /** GET /api/archives?tid= 该表存档清单；POST {tid,name?,note?} 存当前表快照；PUT ?tid=&amp;id= 改备注；
+     *  DELETE ?tid=&amp;id= 删存档；POST /api/archives/restore {tid,id} 读档恢复该表（存档按表隔离）。 */
     private static final class ArchiveHandler extends BaseHandler implements HttpHandler {
         private static final String PREFIX = "/api/archives";
         private final ConcurrentHashMap<String, Table> tables;
         private final Config cfg;
         private final SwitchableBackend backend;
-        private final Path tablesDir;
         private final Path archivesDir;
 
         ArchiveHandler(ConcurrentHashMap<String, Table> tables, Config cfg,
-                       SwitchableBackend backend, Path tablesDir, Path archivesDir) {
+                       SwitchableBackend backend, Path archivesDir) {
             this.tables = tables;
             this.cfg = cfg;
             this.backend = backend;
-            this.tablesDir = tablesDir;
             this.archivesDir = archivesDir;
         }
 
@@ -928,15 +946,29 @@ public final class SemQuestServer {
                 doCreate(ex);
                 return;
             }
+            if ("PUT".equalsIgnoreCase(ex.getRequestMethod())) {
+                doNote(ex);
+                return;
+            }
+            if ("DELETE".equalsIgnoreCase(ex.getRequestMethod())) {
+                doDelete(ex);
+                return;
+            }
             ex.sendResponseHeaders(405, -1);
         }
 
-        /** 存档清单：archives/*.json 解析元数据（全量解析取表数），按时间倒序。 */
+        /** 存档清单（?tid=）：archives/&lt;tid&gt;/*.json 解析元数据，按时间倒序，坏文件跳过。 */
         private void doList(HttpExchange ex) throws IOException {
+            String tid = param(ex, "tid");
+            if (tid == null || tid.trim().isEmpty()) {
+                json(ex, 400, "{\"error\":" + Json.str("缺参数: tid") + "}");
+                return;
+            }
+            Path dir = archivesDir.resolve(tid.trim());
             List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
-            if (Files.isDirectory(archivesDir)) {
+            if (Files.isDirectory(dir)) {
                 List<Path> files = new ArrayList<Path>();
-                DirectoryStream<Path> ds = Files.newDirectoryStream(archivesDir, "*.json");
+                DirectoryStream<Path> ds = Files.newDirectoryStream(dir, "*.json");
                 try {
                     for (Path fp : ds) files.add(fp);
                 } finally {
@@ -948,8 +980,8 @@ public final class SemQuestServer {
                         LinkedHashMap<String, Object> item = new LinkedHashMap<String, Object>();
                         item.put("id", textVal(m.get("id"), ""));
                         item.put("name", textVal(m.get("name"), ""));
+                        item.put("note", textVal(m.get("note"), ""));
                         item.put("time", m.get("time") instanceof Number ? ((Number) m.get("time")).longValue() : 0L);
-                        item.put("tables", m.get("tables") instanceof List ? ((List<?>) m.get("tables")).size() : 0);
                         out.add(item);
                     } catch (Exception e) {
                         System.out.println("[存档] 跳过坏存档文件 " + fp.getFileName() + ": " + e.getMessage());
@@ -964,38 +996,56 @@ public final class SemQuestServer {
             json(ex, 200, Json.write(out));
         }
 
-        /** 全表存档：每表 tableJson 打包，archives/&lt;id&gt;.json tmp+move 原子落盘。 */
+        /** 存当前表快照（{tid,name?,note?}）：archives/&lt;tid&gt;/&lt;aid&gt;.json tmp+move 原子落盘。 */
         private void doCreate(HttpExchange ex) throws IOException {
             try {
                 Map<String, Object> req = Json.parseObject(readBody(ex));
+                String tid = textVal(req.get("tid"), "").trim();
+                Table t = tables.get(tid);
+                if (t == null) throw new IllegalArgumentException("未知表: " + tid);
                 String name = textVal(req.get("name"), "").trim();   // 空名宽容兜底为默认名（与 viz 默认填充同语义）
                 if (name.isEmpty()) name = defaultArchiveName();
-                json(ex, 200, Json.write(snapshotAll(name)));
+                String note = textVal(req.get("note"), "").trim();
+                json(ex, 200, Json.write(snapshotOne(t, name, note)));
             } catch (IllegalArgumentException e) {
                 json(ex, 400, "{\"error\":" + Json.str(e.getMessage() == null ? "非法请求" : e.getMessage()) + "}");
             }
         }
 
-        private LinkedHashMap<String, Object> snapshotAll(String name) throws IOException {
-            List<Object> arr = new ArrayList<Object>();
-            for (Table t : tables.values()) {
-                synchronized (t) {
-                    arr.add(tableJson(t));
-                }
+        private LinkedHashMap<String, Object> snapshotOne(Table t, String name, String note) throws IOException {
+            LinkedHashMap<String, Object> table;
+            synchronized (t) {   // 表级锁下打包，与 /api/t 各动作互斥，快照=完整一致状态
+                table = tableJson(t);
             }
+            Path dir = archivesDir.resolve(t.id);
             String id = "a-" + Long.toString(System.currentTimeMillis(), 36);
-            while (Files.exists(archivesDir.resolve(id + ".json"))) {
+            while (Files.exists(dir.resolve(id + ".json"))) {
                 id = "a-" + Long.toString(System.currentTimeMillis(), 36)
                         + "-" + Long.toString(System.nanoTime() % 1000000L, 36);
             }
-            Path file = archivesDir.resolve(id + ".json");
+            Path file = dir.resolve(id + ".json");
             LinkedHashMap<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("id", id);
+            m.put("tid", t.id);
             m.put("name", name);
+            m.put("note", note);
             m.put("time", System.currentTimeMillis());
-            m.put("tables", arr);
+            m.put("table", table);
+            writeArchive(file, m);
+            System.out.println("[存档] 表「" + t.name + "」快照「" + name + "」→ " + t.id + "/" + file.getFileName());
+            LinkedHashMap<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("id", id);
+            out.put("name", name);
+            out.put("note", note);
+            out.put("time", m.get("time"));
+            out.put("tables", 1);
+            return out;
+        }
+
+        /** 存档文件原子写：先 tmp 再 move（同 persistTable，写一半崩溃不损旧文件）。 */
+        private void writeArchive(Path file, Map<String, Object> m) throws IOException {
             synchronized (file) {
-                Files.createDirectories(archivesDir);
+                Files.createDirectories(file.getParent());
                 Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
                 Files.write(tmp, Json.write(m).getBytes(UTF8));
                 try {
@@ -1004,70 +1054,90 @@ public final class SemQuestServer {
                     Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
                 }
             }
-            System.out.println("[存档] 「" + name + "」（" + arr.size() + " 张表）→ " + file.getFileName());
-            LinkedHashMap<String, Object> out = new LinkedHashMap<String, Object>();
-            out.put("id", id);
-            out.put("name", name);
-            out.put("time", m.get("time"));
-            out.put("tables", arr.size());
-            return out;
         }
 
-        /** 读档：存档内每表零模型回放重建替换现表；不在存档中的现表内存+磁盘移除。 */
-        private void doRestore(HttpExchange ex) throws IOException {
+        /** 改存档备注（PUT ?tid=&amp;id= {note}）：只换文件内 note 字段，快照正文不动。 */
+        private void doNote(HttpExchange ex) throws IOException {
             try {
+                String tid = param(ex, "tid");
+                String id = param(ex, "id");
+                Path file = snapFile(tid, id);
+                if (file == null) throw new IllegalArgumentException("缺参数: tid, id");
+                if (!Files.exists(file)) throw new IllegalArgumentException("存档不存在: " + id);
                 Map<String, Object> req = Json.parseObject(readBody(ex));
-                String id = text(req, "id").trim();
-                json(ex, 200, Json.write(restoreArchive(id)));
+                String note = textVal(req.get("note"), "").trim();
+                Map<String, Object> m = Json.parseObject(new String(Files.readAllBytes(file), UTF8));
+                m.put("note", note);
+                writeArchive(file, m);
+                json(ex, 200, "{\"ok\":true}");
             } catch (IllegalArgumentException e) {
                 json(ex, 400, "{\"error\":" + Json.str(e.getMessage() == null ? "非法请求" : e.getMessage()) + "}");
             }
         }
 
-        private LinkedHashMap<String, Object> restoreArchive(String id) throws IOException {
-            if (id.isEmpty()) throw new IllegalArgumentException("缺存档 id");
-            Path file = archivesDir.resolve(id + ".json");
+        /** 删存档（DELETE ?tid=&amp;id=）：只删该存档文件，表不动。 */
+        private void doDelete(HttpExchange ex) throws IOException {
+            try {
+                String tid = param(ex, "tid");
+                String id = param(ex, "id");
+                Path file = snapFile(tid, id);
+                if (file == null) throw new IllegalArgumentException("缺参数: tid, id");
+                if (!Files.exists(file)) throw new IllegalArgumentException("存档不存在: " + id);
+                Files.deleteIfExists(file);
+                System.out.println("[存档] 已删除 " + tid + "/" + file.getFileName());
+                json(ex, 200, "{\"ok\":true}");
+            } catch (IllegalArgumentException e) {
+                json(ex, 400, "{\"error\":" + Json.str(e.getMessage() == null ? "非法请求" : e.getMessage()) + "}");
+            }
+        }
+
+        /** 存档文件路径：缺 tid/id 任一参数返回 null。 */
+        private Path snapFile(String tid, String id) {
+            if (tid == null || tid.trim().isEmpty() || id == null || id.trim().isEmpty()) return null;
+            return archivesDir.resolve(tid.trim()).resolve(id.trim() + ".json");
+        }
+
+        /** 读档（{tid,id}）：该表零模型回放重建整体替换（表名/备注一并回到快照时刻），其余表不动。 */
+        private void doRestore(HttpExchange ex) throws IOException {
+            try {
+                Map<String, Object> req = Json.parseObject(readBody(ex));
+                String tid = text(req, "tid").trim();
+                String id = text(req, "id").trim();
+                json(ex, 200, Json.write(restoreArchive(tid, id)));
+            } catch (IllegalArgumentException e) {
+                json(ex, 400, "{\"error\":" + Json.str(e.getMessage() == null ? "非法请求" : e.getMessage()) + "}");
+            }
+        }
+
+        private LinkedHashMap<String, Object> restoreArchive(String tid, String id) throws IOException {
+            Table old = tables.get(tid);
+            if (old == null) throw new IllegalArgumentException("未知表: " + tid);
+            Path file = archivesDir.resolve(tid).resolve(id + ".json");
             if (!Files.exists(file)) throw new IllegalArgumentException("存档不存在: " + id);
             Map<String, Object> m = Json.parseObject(new String(Files.readAllBytes(file), UTF8));
-            if (!(m.get("tables") instanceof List)) {
-                throw new IllegalArgumentException("存档缺 tables: " + file.getFileName());
+            if (!(m.get("table") instanceof Map)) {
+                throw new IllegalArgumentException("存档缺 table: " + file.getFileName());
             }
             String name = textVal(m.get("name"), id);
-            Map<String, Table> rebuilt = new LinkedHashMap<String, Table>();
-            for (Object o : (List<?>) m.get("tables")) {
-                if (!(o instanceof Map)) continue;
-                @SuppressWarnings("unchecked")
-                Map<String, Object> tm = (Map<String, Object>) o;
-                if (!(tm.get("id") instanceof String) || String.valueOf(tm.get("id")).trim().isEmpty()) continue;
-                Table nt = loadTable(tm, backend, tablesDir.resolve(((String) tm.get("id")).trim() + ".json"));
-                loadRollbackSnaps(nt);   // 启动装载同款：回灌回退快照栈
-                loadMatrix(nt);          // 回灌相关度矩阵
+            @SuppressWarnings("unchecked")
+            Map<String, Object> tm = (Map<String, Object>) m.get("table");
+            Table nt;
+            synchronized (old) {   // 等在途动作出锁再动文件，防删后回写复活（同删表）
+                deleteTableFiles(old);   // 旧文件三件套清掉（.snaps/.matrix 属旧树，回灌即脏），恢复后回退栈清空
+                nt = loadTable(tm, backend, old.file);   // 快照同 ID 零模型回放重建（与启动装载同一路径）
                 synchronized (nt) {
                     applyTreeRuntime(cfg, nt.tree);   // 运行时配置重铺（快照不含树级运行时配置，同回退/重播）
                     nt.tree.setPrompts(appliedPrompts[0]);
                     if (nt.tree.autoZoneIfNeeded()) persistTable(nt);
                 }
-                rebuilt.put(nt.id, nt);
+                tables.put(tid, nt);   // 内存替换（同 ID，其余表不动）
+                persistTable(nt);      // 回放重建后立即落盘，保证磁盘=内存
             }
-            for (Table old : tables.values()) {
-                if (rebuilt.containsKey(old.id)) continue;
-                synchronized (old) {   // 等在途动作出锁再删文件，防删后回写复活
-                    deleteTableFiles(old);
-                }
-                tables.remove(old.id);
-                System.out.println("[读档] 表「" + old.name + "」不在存档中，已移除");
-            }
-            for (Table nt : rebuilt.values()) {
-                Table old = tables.get(nt.id);
-                if (old != null) synchronized (old) { /* 等旧对象在途动作出锁再替换 */ }
-                tables.put(nt.id, nt);
-                persistTable(nt);   // 回放重建后立即落盘，保证磁盘=内存
-            }
-            System.out.println("[读档] 已恢复存档「" + name + "」：" + rebuilt.size() + " 张表");
+            System.out.println("[读档] 表「" + nt.name + "」已恢复存档「" + name + "」");
             LinkedHashMap<String, Object> out = new LinkedHashMap<String, Object>();
             out.put("ok", true);
             out.put("name", name);
-            out.put("restored", rebuilt.size());
+            out.put("restored", 1);
             return out;
         }
     }
