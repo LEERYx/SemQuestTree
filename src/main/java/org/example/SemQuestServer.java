@@ -527,9 +527,12 @@ public final class SemQuestServer {
      */
     private static int replayTableData(SemQuestTree tree, Map<String, Object> m,
                                        List<Map<String, Object>> grown, List<Map<String, Object>> edits) {
-        // 主语系统回放（DESIGN-subject-node）：主语表 + 主语相关度矩阵随表文件灌回（缺键=空表，旧文件兼容）
+        // 主语系统回放（DESIGN-subject-node）：主语表 + 主语相关度矩阵随表文件 灌回（缺键=空表，旧文件兼容）
         if (m.get("subjectMatrix") instanceof String) {
             tree.loadSubjectMatrixJson((String) m.get("subjectMatrix"));
+        }
+        if (m.get("matrix") instanceof String) {
+            tree.loadMatrixJson((String) m.get("matrix"));   // 节点相关度矩阵随存档灌回（表文件无此键走 .matrix 侧车；回灌内含旧口径键迁移）
         }
         if (m.get("subjects") instanceof List) {
             List<Map<String, Object>> subs = new ArrayList<Map<String, Object>>();
@@ -548,24 +551,34 @@ public final class SemQuestServer {
                 Map<?, ?> g = (Map<?, ?>) o;
                 String parent = String.valueOf(g.get("parent"));
                 String name = String.valueOf(g.get("name"));
+                String nodeId = textVal(g.get("nodeId"), null);   // 新记录：节点 id 精确判重/找父（同名分区不串）
+                String parentId = textVal(g.get("parentId"), null);
                 // add = 属性解释（新记录键）；旧记录键 yes 兼容回退
                 String add = textVal(g.get("add"), textVal(g.get("yes"), ""));
-                if (tree.hasNode(name)) {
-                    // 多表快照的 schema 已含增长节点（persistTable 存活树全量），记录仅补建缺失者
+                if (nodeId != null && tree.nodeById(nodeId) != null) {
+                    continue;   // schema 已含该节点：按 id 判重（同名跨分区不误跳）
+                }
+                SemQuestTree.SemNode parentObj = parentId != null ? tree.nodeById(parentId) : null;
+                if (parentObj == null) {   // 旧记录无 parentId / id 失效：按名回退（含主语分区懒建）
+                    if (!tree.hasNode(parent)) {
+                        // parent 是主语分区（收编归位后 grown 指向分区名）：主语表已先行灌回，懒建分区再挂
+                        if (tree.subjectOf(parent) != null) tree.ensureZone(parent);
+                        if (!tree.hasNode(parent)) {
+                            System.out.println("[回放] 跳过增长记录 " + name + "：父节点 " + parent + " 已不存在");
+                            continue;
+                        }
+                    }
+                    parentObj = tree.nodeOf(parent);
+                }
+                if (parentObj == null || tree.hasNodeUnder(parentObj, name)) {
+                    // 多表快照的 schema 已含增长节点（persistTable 存活树全量），记录仅补建缺失者；
+                    // 同名跨层/跨分区合法后按父层判重（全树判重会误跳同名新枝；旧记录无 id 走此处）
                     continue;
                 }
-                if (!tree.hasNode(parent)) {
-                    // parent 是主语分区（收编归位后 grown 指向分区名）：主语表已先行灌回，懒建分区再挂
-                    if (tree.subjectOf(parent) != null) tree.ensureZone(parent);
-                    if (!tree.hasNode(parent)) {
-                        System.out.println("[回放] 跳过增长记录 " + name + "：父节点 " + parent + " 已不存在");
-                        continue;
-                    }
-                }
-                tree.addNode(parent, name, add);
+                SemQuestTree.SemNode nodeObj = tree.addNode(parentObj, name, add);
                 Object su = g.get("subject");   // 字面主语指针随记录恢复（主语表由 subjects 键独立回放，不重复登记）
                 if (su instanceof String && !((String) su).trim().isEmpty()) {
-                    tree.setNodeSubject(name, String.valueOf(su));
+                    tree.setNodeSubject(nodeObj, String.valueOf(su));
                 }
                 LinkedHashMap<String, Object> rec = new LinkedHashMap<String, Object>();
                 rec.put("parent", parent);
@@ -579,14 +592,20 @@ public final class SemQuestServer {
                 if (!(o instanceof Map)) continue;
                 Map<?, ?> e = (Map<?, ?>) o;
                 String name = String.valueOf(e.get("name"));
+                String nodeId = textVal(e.get("nodeId"), null);   // 新记录：按 id 精确定位（同名节点编辑不串）
                 String newName = e.get("newName") == null ? null : String.valueOf(e.get("newName"));
                 String add = e.get("add") == null ? (e.get("yes") == null ? null : String.valueOf(e.get("yes")))
                         : String.valueOf(e.get("add"));
-                if (!tree.hasNode(name)) {
+                SemQuestTree.SemNode target = nodeId != null ? tree.nodeById(nodeId) : null;
+                if (target == null && !tree.hasNode(name)) {
                     System.out.println("[回放] 跳过修改记录 " + name + "：节点已不存在");
                     continue;
                 }
-                tree.editNode(name, newName, add);
+                if (target != null) {
+                    tree.editNode(target, newName, add);   // 按 id 精确重演（改名 id 稳定，幂等）
+                } else {
+                    tree.editNode(name, newName, add);   // 旧记录按名回退
+                }
                 LinkedHashMap<String, Object> rec = new LinkedHashMap<String, Object>();
                 rec.put("name", name);
                 if (newName != null) rec.put("newName", newName);
@@ -600,10 +619,14 @@ public final class SemQuestServer {
             for (Object o : (List<?>) m.get("docs")) {
                 if (!(o instanceof Map)) continue;
                 Map<?, ?> d = (Map<?, ?>) o;
-                List<String> leaves = new ArrayList<String>();
-                if (d.get("leaves") instanceof List) {
+                List<String> leafRefs = new ArrayList<String>();
+                if (d.get("leafIds") instanceof List) {   // 新快照：按节点 id 精确挂载（同名叶无歧义）
+                    for (Object l : (List<?>) d.get("leafIds")) {
+                        leafRefs.add(String.valueOf(l));
+                    }
+                } else if (d.get("leaves") instanceof List) {   // 旧快照：按叶名回退（同名叶历史歧义，挂载后升级 id）
                     for (Object l : (List<?>) d.get("leaves")) {
-                        leaves.add(String.valueOf(l));
+                        leafRefs.add(String.valueOf(l));
                     }
                 }
                 long seq = d.get("seq") instanceof Number ? ((Number) d.get("seq")).longValue() : 0L;
@@ -613,7 +636,7 @@ public final class SemQuestServer {
                     for (Object s : (List<?>) d.get("subjects")) subjects.add(String.valueOf(s));
                 }
                 tree.attachPersisted(String.valueOf(d.get("id")), String.valueOf(d.get("content")),
-                        seq, subjects, leaves);
+                        seq, subjects, leafRefs);
                 n++;
             }
         }
@@ -1014,8 +1037,9 @@ public final class SemQuestServer {
 
         private LinkedHashMap<String, Object> snapshotOne(Table t, String name, String note) throws IOException {
             LinkedHashMap<String, Object> table;
-            synchronized (t) {   // 表级锁下打包，与 /api/t 各动作互斥，快照=完整一致状态
+            synchronized (t) {   // 表级锁下打包，与 /api/t 各动作互斥，快照=完 整一致状态
                 table = tableJson(t);
+                table.put("matrix", t.tree.matrixJson());   // 节点相关度矩阵随存档（表文件无此键走 .matrix 侧车，仅存档内嵌）
             }
             Path dir = archivesDir.resolve(t.id);
             String id = "a-" + Long.toString(System.currentTimeMillis(), 36);
@@ -1132,6 +1156,9 @@ public final class SemQuestServer {
                 }
                 tables.put(tid, nt);   // 内存替换（同 ID，其余表不动）
                 persistTable(nt);      // 回放重建后立即落盘，保证磁盘=内存
+                if (tm.containsKey("matrix")) {
+                    persistMatrix(nt);   // 存档携带的矩阵已灌回：立即落盘（.matrix 已随旧树清掉，不落盘重启即丢）
+                }
             }
             System.out.println("[读档] 表「" + nt.name + "」已恢复存档「" + name + "」");
             LinkedHashMap<String, Object> out = new LinkedHashMap<String, Object>();
@@ -1181,6 +1208,21 @@ public final class SemQuestServer {
         }
 
         private void route(Table t, HttpExchange ex, String action) throws IOException {
+            try {
+                dispatch(t, ex, action);
+            } catch (RuntimeException e) {
+                // 兜底转 500：异常直接冒泡会让 JDK HttpServer 无响应断连——Chrome 对「请求体已发完、
+                // 响应前断连」的 POST 静默自动重发，同请求无限循环烧模型配额（trace-000059~094 实测）。
+                // 有响应（哪怕 500）浏览器就停止重发；堆栈打 stdout 供定位抛点。
+                java.io.StringWriter sw = new java.io.StringWriter();
+                e.printStackTrace(new java.io.PrintWriter(sw));
+                System.out.println("[异常] /" + action + " 处理失败: " + sw);
+                Trace.record(t.id, "act.error", "请求处理异常（" + action + "）: " + e, null, null, null, 0, 0, 0);
+                json(ex, 500, "{\"error\":" + Json.str("服务器内部错误: " + e) + "}");
+            }
+        }
+
+        private void dispatch(Table t, HttpExchange ex, String action) throws IOException {
             if (action.isEmpty() || "meta".equals(action)) {
                 if (!"GET".equalsIgnoreCase(ex.getRequestMethod())) {
                     ex.sendResponseHeaders(405, -1);
@@ -1369,7 +1411,9 @@ public final class SemQuestServer {
 
         void handle(Table t, HttpExchange ex) throws IOException {
             String name = param(ex, "name");
-            Map<String, Object> info = name == null ? null : t.tree.leafInfo(name);
+            List<String> path = pathParam(ex, "path");   // 同名消歧主通道：path（祖先链 JSON）优先，name 兼容旧客户端
+            Map<String, Object> info = path != null ? t.tree.leafInfo(t.tree.nodeAt(path))
+                    : (name == null ? null : t.tree.leafInfo(name));
             if (info == null) {
                 json(ex, 404, "{\"error\":" + Json.str("未知节点: " + (name == null ? "(缺 name 参数)" : name)) + "}");
                 return;
@@ -1387,7 +1431,8 @@ public final class SemQuestServer {
                 return;
             }
             String name = param(ex, "node");
-            if (name == null || name.trim().isEmpty()) {
+            List<String> path = pathParam(ex, "path");   // 同名消歧主通道：path 优先，node 名兜底
+            if ((name == null || name.trim().isEmpty()) && path == null) {
                 json(ex, 400, "{\"error\":" + Json.str("缺 node 参数") + "}");
                 return;
             }
@@ -1421,7 +1466,8 @@ public final class SemQuestServer {
             }
             SemQuestTree.NodeDocs nd;
             try {
-                nd = t.tree.nodeDocs(name.trim());
+                nd = path != null ? t.tree.nodeDocs(t.tree.nodeAt(path), name)
+                        : t.tree.nodeDocs(name.trim());
             } catch (IllegalArgumentException e) {
                 json(ex, 400, "{\"error\":" + Json.str(e.getMessage() == null ? "未知节点" : e.getMessage()) + "}");
                 return;
@@ -1453,7 +1499,9 @@ public final class SemQuestServer {
         void handle(Table t, HttpExchange ex) throws IOException {
             if ("GET".equalsIgnoreCase(ex.getRequestMethod())) {
                 String name = param(ex, "name");
-                Map<String, Object> node = t.tree.nodeLevel(name == null || name.isEmpty() ? null : name);
+                List<String> path = pathParam(ex, "path");   // 同名消歧主通道：path 优先，name 兜底（null=根层）
+                Map<String, Object> node = path != null ? t.tree.nodeLevel(t.tree.nodeAt(path))
+                        : t.tree.nodeLevel(name == null || name.isEmpty() ? null : name);
                 if (node == null) {
                     json(ex, 404, "{\"error\":" + Json.str("未知节点: " + name) + "}");
                     return;
@@ -1474,14 +1522,19 @@ public final class SemQuestServer {
                     String add = t.tree.choiceMode()
                             ? (a instanceof String ? ((String) a).trim() : "")
                             : (a instanceof String ? (String) a : null);
-                    SemQuestTree.GrowReport rep = t.tree.growNode(parent, name, add);
+                    List<String> parentPath = pathOf(req);   // 同名消歧主通道：父路径定位，parent 名兜底
+                    SemQuestTree.GrowReport rep = parentPath != null
+                            ? t.tree.growNode(t.tree.nodeAt(parentPath), name, add, null)
+                            : t.tree.growNode(parent, name, add);
                     LinkedHashMap<String, Object> rec = new LinkedHashMap<String, Object>();
                     rec.put("parent", parent);
                     rec.put("name", name.trim());
                     rec.put("add", add == null ? "" : add.trim());
+                    rec.put("parentId", rep.parentRef.id);   // 节点 id：回放按 id 精确找父/判重，同名分区不串
+                    rec.put("nodeId", rep.nodeRef.id);
                     t.grown.add(rec);
                     persistTable(t);
-                    scoreNewBranch(t, parent, name.trim());   // 新分支创建打分钩子（失败不阻断加分支）
+                    scoreNewBranch(t, rep.parentRef, rep.nodeRef);   // 新分支创建打分钩子（失败不阻断加分支）
                     json(ex, 200, Json.write(reportMap(rep)));
                 } catch (IllegalArgumentException e) {
                     json(ex, 400, "{\"error\":" + Json.str(e.getMessage() == null ? "非法请求" : e.getMessage()) + "}");
@@ -1497,9 +1550,13 @@ public final class SemQuestServer {
                     String newName = req.get("newName") instanceof String ? (String) req.get("newName") : null;
                     Object a = req.get("add") instanceof String ? req.get("add") : req.get("yes");   // add 新字段（yes 旧字段兼容）
                     String add = a instanceof String ? (String) a : null;
-                    SemQuestTree.EditReport rep = t.tree.editNode(name, newName, add);
+                    List<String> path = pathOf(req);   // 同名消歧主通道：路径定位，name 兜底
+                    SemQuestTree.EditReport rep = path != null
+                            ? t.tree.editNode(t.tree.nodeAt(path), newName, add)
+                            : t.tree.editNode(name, newName, add);
                     LinkedHashMap<String, Object> rec = new LinkedHashMap<String, Object>();
                     rec.put("name", name.trim());
+                    rec.put("nodeId", rep.id);   // 节点 id：回放按 id 精确重演，同名节点编辑不串
                     if (!rep.newName.equals(rep.oldName)) rec.put("newName", rep.newName);
                     rec.put("add", rep.add);
                     t.edits.add(rec);
@@ -1518,12 +1575,19 @@ public final class SemQuestServer {
             if ("DELETE".equalsIgnoreCase(ex.getRequestMethod())) {
                 try {
                     String name = param(ex, "name");
-                    SemQuestTree.RemoveReport rep = t.tree.removeNode(name);
-                    // 同步清掉增长/修改记录（子树内的名字都失效），否则重启回放会复活已删节点
+                    List<String> path = pathParam(ex, "path");   // 同名消歧主通道：path 优先，name 兜底
+                    SemQuestTree.RemoveReport rep = path != null
+                            ? t.tree.removeNode(t.tree.nodeAt(path))
+                            : t.tree.removeNode(name);
+                    // 同步清掉增长/修改记录（子树内的节点都失效），否则重启回放会复活已删节点；
+                    // 新记录按节点 id 精确匹配（同名不误删），旧记录无 id 按名兜底
                     java.util.Set<String> gone = new java.util.HashSet<String>(rep.removed);
+                    java.util.Set<String> goneIds = new java.util.HashSet<String>(rep.removedIds);
                     for (java.util.Iterator<Map<String, Object>> it = t.grown.iterator(); it.hasNext(); ) {
                         Map<String, Object> g = it.next();
-                        if (gone.contains(String.valueOf(g.get("parent")))
+                        if (goneIds.contains(String.valueOf(g.get("parentId")))
+                                || goneIds.contains(String.valueOf(g.get("nodeId")))
+                                || gone.contains(String.valueOf(g.get("parent")))
                                 || gone.contains(String.valueOf(g.get("name")))) {
                             it.remove();
                         }
@@ -1531,7 +1595,8 @@ public final class SemQuestServer {
                     for (java.util.Iterator<Map<String, Object>> it = t.edits.iterator(); it.hasNext(); ) {
                         Map<String, Object> e = it.next();
                         Object nn = e.get("newName");
-                        if (gone.contains(String.valueOf(e.get("name")))
+                        if (goneIds.contains(String.valueOf(e.get("nodeId")))
+                                || gone.contains(String.valueOf(e.get("name")))
                                 || (nn != null && gone.contains(String.valueOf(nn)))) {
                             it.remove();
                         }
@@ -1566,11 +1631,14 @@ public final class SemQuestServer {
                 return;
             }
             String name = param(ex, "name");
-            if (name == null || name.trim().isEmpty() || !t.tree.hasNode(name)) {
-                json(ex, 400, "{\"error\":" + Json.str("未知节点: " + name) + "}");
+            List<String> path = pathParam(ex, "path");   // 同名消歧主通道：path 优先，name 兼容旧客户端
+            SemQuestTree.SemNode nodeObj = path != null ? t.tree.nodeAt(path)
+                    : (name == null || name.trim().isEmpty() ? null : t.tree.nodeOf(name));
+            if (nodeObj == null) {
+                json(ex, 400, "{\"error\":" + Json.str("未知节点: " + (path != null ? path : name)) + "}");
                 return;
             }
-            String nm = name.trim();
+            String nm = nodeObj.name;
             int limit = 0;   // 缺省全量；详情首屏 3 条由前端显式传 limit=3（服务端只裁前 3 条已评），展开态不带参数/传 0 拿全量
             String lim = param(ex, "limit");
             if (lim != null && !lim.trim().isEmpty()) {
@@ -1589,10 +1657,10 @@ public final class SemQuestServer {
             out.put("node", nm);
             out.put("matrixOn", t.tree.dimMatrixOn());
             out.put("pairReady", t.tree.dimPairReady());
-            out.putAll(t.tree.matrixView(nm, limit));   // 内含 parent=节点所在层
-            String layer = (String) out.get("parent");
-            if (layer != null) {
-                out.put("trimGate", SemQuestTree.trimMean(new ArrayList<Double>(t.tree.matrixOf(layer).values())));
+            out.putAll(t.tree.matrixView(nodeObj, limit));   // 内含 parent=节点所在层（对象上溯，同名层安全）
+            SemQuestTree.SemNode layerObj = t.tree.parentNodeOf(nodeObj);   // 详情节点宿主层=parent 同源
+            if (layerObj != null) {
+                out.put("trimGate", SemQuestTree.trimMean(new ArrayList<Double>(t.tree.matrixOf(layerObj).values())));
             }
             json(ex, 200, Json.write(out));
         }
@@ -2243,27 +2311,33 @@ public final class SemQuestServer {
         // 触发判定按主语分组（承接只挡同主语）：每个命中的主语各自看——组内全为兜底叶才在该主语
         // 的断路层生长；组内已有真实承接叶说明该主语已被树接住，跳过。多主语命中互不挡：
         // 用户组被真实叶接住不影响李瑞组落兜底触发生长；空树根叶视作无主语兜底组
-        Map<String, Object> rootLv = t.tree.nodeLevel(null);
+        Map<String, Object> rootLv = t.tree.nodeLevel((String) null);   // 根层视图（显式转型：nodeLevel 已拆 String/SemNode 两版）
         String rootName = rootLv == null ? null : String.valueOf(rootLv.get("name"));
         boolean rootIsLeaf = rootLv != null && Boolean.TRUE.equals(rootLv.get("leaf"));
-        LinkedHashMap<String, List<String>> bySubj = new LinkedHashMap<String, List<String>>();
-        for (String leaf : rep.leaves) {
-            String key = t.tree.leafSubjectOf(leaf);
-            List<String> g = bySubj.get(key);
-            if (g == null) { g = new ArrayList<String>(); bySubj.put(key, g); }
-            g.add(leaf);
+        LinkedHashMap<String, List<Integer>> bySubj = new LinkedHashMap<String, List<Integer>>();
+        for (int li = 0; li < rep.leaves.size(); li++) {
+            SemQuestTree.SemNode leafObj = li < rep.leafNodes.size() ? rep.leafNodes.get(li) : null;
+            String key = leafObj != null ? t.tree.leafSubjectOf(leafObj) : t.tree.leafSubjectOf(rep.leaves.get(li));
+            List<Integer> g = bySubj.get(key);
+            if (g == null) { g = new ArrayList<Integer>(); bySubj.put(key, g); }
+            g.add(li);
         }
-        List<List<String>> pending = new ArrayList<List<String>>();   // 全兜底组：[fb, parent, groupSubject]
-        for (Map.Entry<String, List<String>> e : bySubj.entrySet()) {
+        List<List<Object>> pending = new ArrayList<List<Object>>();   // 全兜底组：[fb名, parentObj, parent名, groupSubject]
+        for (Map.Entry<String, List<Integer>> e : bySubj.entrySet()) {
             String fb = null, parent = null;
+            SemQuestTree.SemNode parentObj = null;
             boolean hasReal = false;
-            for (String leaf : e.getValue()) {
+            for (int li : e.getValue()) {
+                String leaf = rep.leaves.get(li);
+                SemQuestTree.SemNode leafObj = li < rep.leafNodes.size() ? rep.leafNodes.get(li) : null;
                 if (leaf.endsWith(SemQuestTree.OTHER_SUFFIX)) {
                     fb = leaf;
                     parent = leaf.substring(0, leaf.length() - SemQuestTree.OTHER_SUFFIX.length());
+                    parentObj = leafObj == null ? null : t.tree.parentNodeOf(leafObj);   // 兜底叶宿主=断路层（同名合法后按名定位有歧义）
                 } else if (rootIsLeaf && leaf.equals(rootName)) {
                     fb = leaf;    // 空树根叶：内容落在了还没有分支的 ROOT 上
                     parent = leaf;
+                    parentObj = leafObj;   // 根叶对象=ROOT 自身
                 } else {
                     hasReal = true;   // 该主语已被真实叶承接
                 }
@@ -2277,15 +2351,15 @@ public final class SemQuestServer {
                 Trace.record(t.id, "act.grow-skip", "主语「" + e.getKey() + "」组内已有真实承接叶，跳过生长", sd, null, null, 0, 0, 0);
                 continue;
             }
-            List<String> one = new ArrayList<String>();
-            one.add(fb); one.add(parent); one.add(e.getKey());
+            List<Object> one = new ArrayList<Object>();
+            one.add(fb); one.add(parentObj); one.add(parent); one.add(e.getKey());
             pending.add(one);
         }
         if (pending.isEmpty()) return;
         // 生成器：mock 判定链路配 MockGenerator（零 token E2E）；真实链路 openrouter chat
         // （层满降维抽父共用同一生成器，故构造在层满检查前）——多组生长共用一个
         CriterionGenerator gen;
-        String firstParent = pending.get(0).get(1);
+        String firstParent = (String) pending.get(0).get(2);   // 全兜底组元组：[fb名, parentObj, parent名, groupSubject]
         if ("mock".equals(backend.name())) {
             gen = new CriterionGenerator.MockGenerator();
         } else {
@@ -2312,9 +2386,12 @@ public final class SemQuestServer {
         }
         List<String> leaves = new ArrayList<String>(rep.leaves);   // 多组生长的落位替换链（收编新枝逐一换入）
         boolean grew = false, anySubjNewLeaf = false;
-        for (List<String> one : pending) {
-            String fb = one.get(0), parent = one.get(1), groupSubject = one.get(2);
-        List<String[]> siblings = t.tree.branchView(parent);
+        for (List<Object> one : pending) {
+            String fb = (String) one.get(0);
+            SemQuestTree.SemNode parentObj = (SemQuestTree.SemNode) one.get(1);
+            String parent = (String) one.get(2);
+            String groupSubject = (String) one.get(3);
+        List<String[]> siblings = t.tree.branchView(parentObj);
         if (siblings == null) continue;
         int maxBranches = cfg.getInt("growth.maxBranches", 20);
         if (siblings.size() >= maxBranches) {   // 护栏：层满先尝试降维腾名额，失败才拒绝
@@ -2326,7 +2403,7 @@ public final class SemQuestServer {
                     + "（" + siblings.size() + "/" + maxBranches + "）", rd, null, null, 0, 0, 0);
             boolean freed = false;
             try {
-                freed = tryDimReduce(t, parent, maxBranches, gen, dimTmp, out);
+                freed = tryDimReduce(t, parentObj, parent, maxBranches, gen, dimTmp, out);
             } catch (Exception e) {
                 growthStep(out, parent, 0, 0, 0, 0, null, null, "降维失败: " + e.getMessage());
             }
@@ -2335,7 +2412,7 @@ public final class SemQuestServer {
                         "该层分支已满（growth.maxBranches=" + maxBranches + "），降维未腾出名额");
                 continue;
             }
-            siblings = t.tree.branchView(parent);   // 降维成功：层内名额已腾出，刷新兄弟清单照常生长
+            siblings = t.tree.branchView(parentObj);   // 降维成功：层内名额已腾出，刷新兄弟清单照常生长
             if (siblings == null || siblings.size() >= maxBranches) {
                 growthStep(out, parent, 0, 0, 0, 0, null, null, "降维后层内仍满，放弃生长");
                 continue;
@@ -2343,7 +2420,7 @@ public final class SemQuestServer {
         }
         // 高分落选信号：断路层本次判定里未过落位门控但 P 值 ≥ growth.nearMiss.gate 的分支（判据已有，零额外调用）
         List<String> nearMisses = collectNearMisses(t, rep, parent, cfg);
-        String parentAdd = rootIsLeaf && parent.equals(rootName) ? "" : parentAddOf(t, parent);
+        String parentAdd = rootIsLeaf && parent.equals(rootName) ? "" : parentAddOf(t, parentObj);
         // 动作流：横向生长触发事件（后续 llm.gen / act.rejudge / act.dim-check / act.rollback 依次跟随）
         Map<String, Object> td = new LinkedHashMap<String, Object>();
         td.put("trigger", "add 落兜底");
@@ -2376,14 +2453,23 @@ public final class SemQuestServer {
         List<Object> kept = new ArrayList<Object>();
         List<Object> rolledBack = new ArrayList<Object>();
         String newLeaf = null;
+        SemQuestTree.SemNode newLeafObj = null;   // 收编叶对象（同名合法后按名定位有歧义，收尾主语检查走引用）
         String newLeafAdd = null;
         for (String[] b : g.branches) {
             String name = b[0];
             SemQuestTree.GrowReport gr;
             try {
-                gr = t.tree.growNode(parent, name, b[1]);
-            } catch (Exception e) {
-                continue;   // 撞名/非法名等：跳过该分支
+                // b=[name, add, subject]：候选主语随 growNode 入树即落指针，验收题面即带正确主语行（同名候选不再按名取错别人指针）
+                gr = t.tree.growNode(parentObj, name, b[1], b.length > 2 ? b[2] : null);
+            } catch (Exception eGrow) {
+                // 入树失败可见化（原静默 continue 会伪装成「0 候选均未过验收」）；撞名检查已收缩为
+                // 同级兄弟查重（跨层/跨分区允许同名，判据区分即可），同级撞名说明生成器与本层现状脱节，跳过该分支
+                Map<String, Object> sd = new LinkedHashMap<String, Object>();
+                sd.put("node", name);
+                sd.put("parent", parent);
+                sd.put("error", String.valueOf(eGrow.getMessage()));
+                Trace.record(t.id, "act.grow-skip", "候选「" + name + "」入树失败，跳过该分支", sd, null, null, 0, 0, 0);
+                continue;
             }
             double prob = 0;
             boolean hit = false;
@@ -2401,7 +2487,7 @@ public final class SemQuestServer {
                 if (gr.dimProb == null) {
                     System.out.println("[生长] 维度题缺席（choice 链/父判据空），降级放行: " + name);
                 } else {
-                    double pd = t.tree.dimOf(parent);   // 父存档分；未评（0）→ 放行
+                    double pd = t.tree.dimOf(parentObj);   // 父存档分；未评（0）→ 放行
                     double cd = gr.dimProb;
                     boolean passed = !(pd > 0 && cd <= pd);   // 父未评或递进成立均放行
                     Map<String, Object> dd = new LinkedHashMap<String, Object>();
@@ -2427,6 +2513,8 @@ public final class SemQuestServer {
                 rec.put("parent", parent);
                 rec.put("name", name);
                 rec.put("add", b[1]);
+                rec.put("parentId", gr.parentRef.id);   // 节点 id：回放按 id 精确找父/判重，同名分区不串
+                rec.put("nodeId", gr.nodeRef.id);
                 rec.put("auto", Boolean.TRUE);   // 生长来源标记：回放时零模型恢复，viz 可识别为自动长出
                 t.grown.add(rec);
                 // 主语口径（节点主语只由判定面决定，不由抽取模型决定）：承接 → 节点直接挂归属命中的主语
@@ -2434,7 +2522,7 @@ public final class SemQuestServer {
                 // 判定面判无主语 → 零动作（生成提示词也未注入 subject 规则，两端同源不打架）
                 if (groupSubject != null) {   // 承接口径随组：新枝挂触发生长的组主语（多主语命中时各归各）
                     String owner = groupSubject;
-                    t.tree.setNodeSubject(name, owner);
+                    t.tree.setNodeSubject(gr.nodeRef, owner);
                     rec.put("subject", owner);   // 回放重建指针用
                     Map<String, Object> sd = new LinkedHashMap<String, Object>();
                     sd.put("node", name);
@@ -2442,7 +2530,7 @@ public final class SemQuestServer {
                     Trace.record(t.id, "act.subject-node",
                             "判据节点承接主语 · " + owner + "（判据节点 " + name + "）", sd, null, null, 0, 0, 0);
                 } else if (injectSubject) {
-                    SemQuestTree.SubjectAttach sa = t.tree.attachSubject(name, b[2], null);
+                    SemQuestTree.SubjectAttach sa = t.tree.attachSubject(gr.nodeRef, b[2], null);
                     if (sa != null) {
                         rec.put("subject", sa.name);   // 回放重建指针用（主语表由 subjects 键独立落盘）
                         Map<String, Object> sd = new LinkedHashMap<String, Object>();
@@ -2462,12 +2550,12 @@ public final class SemQuestServer {
                 }
                 // 新枝主语归位：归属未承接场景生长发生在落兜 parent（无主语分区/普通节点）下——
                 // 登记主语后把新枝移入其主语分区（分区节点懒建，第一层）；grown parent 同步防重启回放复活错位
-                String subjPtr = t.tree.nodeSubjectOf(name);
+                String subjPtr = t.tree.nodeSubjectOf(gr.nodeRef);
                 if (subjPtr != null) {
-                    String zoneName = t.tree.moveToZone(parent, name, subjPtr);
+                    String zoneName = t.tree.moveToZone(parentObj, gr.nodeRef, subjPtr);
                     if (zoneName != null && !zoneName.equals(parent)) rec.put("parent", zoneName);
                 }
-                if (childDim != null) t.tree.setDim(name, childDim);   // 维度分回存节点（下次作为父验收基准）
+                if (childDim != null) t.tree.setDim(gr.nodeRef, childDim);   // 维度分回存节点（下次作为父验收基准）
                 LinkedHashMap<String, Object> br = new LinkedHashMap<String, Object>();
                 br.put("name", name);
                 br.put("add", b[1]);
@@ -2475,13 +2563,14 @@ public final class SemQuestServer {
                 if (childDim != null) br.put("dim", childDim);   // 维度分（0~5 期望值，精确小数）
                 kept.add(br);
                 newLeaf = name;
+                newLeafObj = gr.nodeRef;
                 newLeafAdd = b[1];
                 persistTable(t);
-                scoreNewBranch(t, parent, name);   // 新分支创建打分钩子（维度分已回存，预筛可用）
+                scoreNewBranch(t, parentObj, gr.nodeRef);   // 新分支创建打分钩子（维度分已回存，预筛可用）
                 break;   // 本条已收编：余下候选不再入树，免无效重判开销
             }
             try {
-                t.tree.undoGrow(parent, name);
+                t.tree.undoGrow(parentObj, gr.nodeRef);
             } catch (Exception ignore) {
                 // 回滚失败极罕见（节点刚加进去）：留待人工清理
             }
@@ -2508,7 +2597,7 @@ public final class SemQuestServer {
                 fd, null, null, 0, 0, 0);
         if (newLeaf != null) {
             grew = true;
-            if (t.tree.nodeSubjectOf(newLeaf) != null) anySubjNewLeaf = true;
+            if (t.tree.nodeSubjectOf(newLeafObj) != null) anySubjNewLeaf = true;
         }
         }   // 多组生长循环（每组一个主语的断路层）
         if (grew && !leaves.equals(rep.leaves)) out.put("leaves", leaves);   // 有收编才换响应落位
@@ -2538,7 +2627,7 @@ public final class SemQuestServer {
      * 全部挂入新父（每挂 1 个腾 1 名额）。返回 freed > 0（腾了部分也算有产出）；仍不足时调用方
      * 降维后仍满放弃生长，但已重挂结构保留。
      */
-    private static boolean tryDimReduce(Table t, String parent, int maxBranches,
+    private static boolean tryDimReduce(Table t, SemQuestTree.SemNode parentObj, String parent, int maxBranches,
                                         CriterionGenerator gen, Map<String, List<String[]>> dimTmp,
                                         Map<String, Object> out) throws IOException {
         if (!t.tree.dimAcceptReady()) {
@@ -2546,7 +2635,7 @@ public final class SemQuestServer {
                     "验收题缺席（prompt.dim.reduce.contain 未配置），降维中止", 0, 0, 0);
             return false;
         }
-        List<String[]> layer = t.tree.branchView(parent);   // 遍历快照：抽出的新父不在快照，不参与遍历
+        List<String[]> layer = t.tree.branchView(parentObj);   // 遍历快照：抽出的新父不在快照，不参与遍历（同名合法后层定位走对象引用）
         if (layer == null || layer.isEmpty()) return false;
         boolean zoneRoute = false;   // 分区路由层判定：children 里出现分区节点即路由层（分区化后 ROOT 的第一层）——
         for (String[] b : layer) {   // 分区节点是路由结构无判据，永不降维点火；主语分区自身的判据子层（children 全判据叶）不受影响，照常点火
@@ -2559,13 +2648,14 @@ public final class SemQuestServer {
         double containGate = t.tree.dimContainGate();
         int batchSize = t.tree.dimReduceBatch();
         boolean sweep = t.tree.dimSweepOn();
-        List<String[]> tmp = dimTmp.get(parent);   // 本次 add 在本层已抽的降维父（防跨层/历史污染）
-        if (tmp == null) dimTmp.put(parent, tmp = new ArrayList<String[]>());
+        String layerKey = t.tree.layerKey(parentObj);   // 同名层合法后降维缓存键走 layerKey（分区名/层名），同名层不互串
+        List<String[]> tmp = dimTmp.get(layerKey);   // 本次 add 在本层已抽的降维父（防跨层/历史污染）
+        if (tmp == null) dimTmp.put(layerKey, tmp = new ArrayList<String[]>());
         Set<String> tmpNames = new LinkedHashSet<String>();   // 已抽父不再作为待收拢节点遍历（第二次触发时快照会含它们）
         for (String[] p : tmp) tmpNames.add(p[0]);
         Set<String> absorbed = new LinkedHashSet<String>();   // 已挂入新父的节点：换爹后仍在快照里，遍历须跳过
         // ① 主语隔离分簇：先按分支主语指针分仓（主语优先），各仓独立走原有双信号分簇（结果已记事件）
-        List<DimBatch> batches = dimBatches(t, parent, layer, tmpNames, absorbed, batchSize);
+        List<DimBatch> batches = dimBatches(t, parentObj, parent, layer, tmpNames, absorbed, batchSize);
         if (batches.isEmpty()) return false;
         int freed = 0;
         // ② 逐批点火：分簇即定本层走向（批内不再逐个分流并入已有父）；点火成功且 sweep
@@ -2606,7 +2696,7 @@ public final class SemQuestServer {
                 break;
             }
             boolean clash = false;   // 与层内现有枝撞名（已抽父都在层内，一并覆盖）：重抽
-            for (String[] s : t.tree.branchView(parent)) {
+            for (String[] s : t.tree.branchView(parentObj)) {
                 if (s[0].equals(r.branches.get(0)[0])) { clash = true; break; }
             }
             if (clash) {
@@ -2686,7 +2776,7 @@ public final class SemQuestServer {
             String fixName = fx.branches.get(0)[0];
             String fixAdd = fx.branches.get(0)[1];
             boolean clash = !fixName.equals(newName);   // 修订约定保持父名不变；改名须重新查撞名
-            for (String[] s : t.tree.branchView(parent)) {
+            for (String[] s : t.tree.branchView(parentObj)) {
                 if (s[0].equals(fixName)) { clash = true; break; }
             }
             if (clash) {
@@ -2708,9 +2798,10 @@ public final class SemQuestServer {
                             + " · 整批留层", genIn, genOut, genLat);
             continue;
         }
-        String pname = t.tree.reparentUnder(parent, newName, newAdd, namesOf(group));
-        if (spawnDim != null) t.tree.setDim(pname, spawnDim);   // 维度分真打分存档（不再 −1 推导）
-        if (batch.subject != null) t.tree.setNodeSubject(pname, batch.subject);   // 仓主语挂新父（隔离分簇：同仓同主语）
+        SemQuestTree.SemNode np = t.tree.reparentUnder(parentObj, newName, newAdd, namesOf(group));
+        String pname = np.name;
+        if (spawnDim != null) t.tree.setDim(np, spawnDim);   // 维度分真打分存档（不再 −1 推导）
+        if (batch.subject != null) t.tree.setNodeSubject(np, batch.subject);   // 仓主语挂新父（隔离分簇：同仓同主语）
         for (String[] c : group) absorbed.add(c[0]);   // 整批挂入：后续遍历/收编跳过
         traceDim(t, parent, joinNames(group), newName, contains, "spawned",
                 "全簇过验收 " + group.size() + "/" + group.size()
@@ -2722,7 +2813,7 @@ public final class SemQuestServer {
         tmp.add(new String[]{pname, newAdd});   // 新父入本次降维列表（后续批可用）
         persistTable(t);
         persistMatrix(t);   // 簇内相关度已随迁新层（reparentUnder 内 moveNodePairs），同步落盘
-        scoreNewBranch(t, parent, pname);   // 抽出新父 d′ 视为新建分支：与同层剩余节点打分入阵（§7）
+        scoreNewBranch(t, parentObj, np);   // 抽出新父 d′ 视为新建分支：与同层剩余节点打分入阵（§7）
         freed += group.size() - 1;   // 节点出新父进：挂 k 个净腾 k-1
         String spawnedName = pname;
         String spawnedAdd = newAdd;
@@ -2743,7 +2834,7 @@ public final class SemQuestServer {
                 if (!swept.isEmpty()) {
                     List<String> sweptNames = new ArrayList<String>();
                     for (String[] c : swept) sweptNames.add(c[0]);
-                    t.tree.absorbUnder(parent, spawnedName, sweptNames);
+                    t.tree.absorbUnder(parentObj, spawnedName, sweptNames);
                     for (String[] c : swept) absorbed.add(c[0]);
                     persistTable(t);
                     persistMatrix(t);   // sweep 收编后矩阵行已清，同步落盘
@@ -2774,7 +2865,7 @@ public final class SemQuestServer {
      * （groups=各点火批成员名单+仓主语标记）。返回点火批列表（每批 ≤ batchSize 且 ≥ 2；落单
      * 节点不进任何批——只有 ≥2 的簇才点火走自修正式父生成，落单者留层等 sweep/后续轮次）。
      */
-    private static List<DimBatch> dimBatches(Table t, String parent, List<String[]> layer,
+    private static List<DimBatch> dimBatches(Table t, SemQuestTree.SemNode parentObj, String parent, List<String[]> layer,
                                              Set<String> tmpNames, Set<String> absorbed, int batchSize) {
         Map<String, List<String[]>> subjRanked = new LinkedHashMap<String, List<String[]>>();
         Map<String, List<String[]>> subjUnranked = new LinkedHashMap<String, List<String[]>>();
@@ -2800,14 +2891,14 @@ public final class SemQuestServer {
                 }
             }
         }
-        boolean matrix = t.tree.dimMatrixOn() && t.tree.dimPairReady() && !t.tree.matrixOf(parent).isEmpty();
+        boolean matrix = t.tree.dimMatrixOn() && t.tree.dimPairReady() && !t.tree.matrixOf(parentObj).isEmpty();
         List<DimBatch> segs = new ArrayList<DimBatch>();
         for (Map.Entry<String, List<String[]>> e : subjRanked.entrySet()) {   // 有主语仓：逐仓隔离分簇
             List<String[]> ur = subjUnranked.get(e.getKey());
-            segs.addAll(clusterSegs(t, parent, e.getValue(),
+            segs.addAll(clusterSegs(t, parentObj, parent, e.getValue(),
                     ur == null ? new ArrayList<String[]>() : ur, e.getKey(), matrix, batchSize));
         }
-        segs.addAll(clusterSegs(t, parent, freeRanked, freeUnranked, null, matrix, batchSize));   // 无主语仓
+        segs.addAll(clusterSegs(t, parentObj, parent, freeRanked, freeUnranked, null, matrix, batchSize));   // 无主语仓
         // 分簇结果全量记事件流（结果而非过程：各点火批成员名单+仓主语标记）
         List<Object> gs = new ArrayList<Object>();
         for (DimBatch b : segs) {
@@ -2833,14 +2924,14 @@ public final class SemQuestServer {
 
     /** 单仓分簇（主语隔离后的原有双路径）：矩阵就绪走 argmax 落座（资格线限仓内对），仓内 0 批
      *  退化纯维度兜底；产出批携带仓主语（点火抽父后挂载用，null=无主语仓）。 */
-    private static List<DimBatch> clusterSegs(Table t, String parent, List<String[]> ranked,
+    private static List<DimBatch> clusterSegs(Table t, SemQuestTree.SemNode parentObj, String parent, List<String[]> ranked,
                                               List<String[]> unranked, String subject, boolean matrix, int batchSize) {
         List<List<String[]>> segs = new ArrayList<List<String[]>>();
         boolean fallback = false;
         if (matrix) {
             List<String[]> qualified = new ArrayList<String[]>(ranked);
             qualified.addAll(unranked);   // 矩阵打分不要求维度分：未评维度节点同样参与分簇
-            segs.addAll(matrixClusters(t, parent, qualified, batchSize));
+            segs.addAll(matrixClusters(t, parentObj, parent, qualified, batchSize));
             if (segs.isEmpty()) fallback = true;   // 仓内矩阵无批：该仓退化纯维度路径兜底
         }
         if (!matrix || fallback) segs.addAll(dimOnlySegs(t, ranked, unranked, batchSize));
@@ -2880,9 +2971,9 @@ public final class SemQuestServer {
      * （不硬分）。不变量：批内每个成员的首选必在本批。落单者留层不点火（等 sweep 收编/
      * 下轮重算首选，粒度孤点不硬塞）；全层 0 批时由 dimBatches 退化纯维度路径兜底。
      */
-    private static List<List<String[]>> matrixClusters(Table t, String parent, List<String[]> nodes,
+    private static List<List<String[]>> matrixClusters(Table t, SemQuestTree.SemNode parentObj, String parent, List<String[]> nodes,
                                                        int batchSize) {
-        Map<String, Double> mat = t.tree.matrixOf(parent);
+        Map<String, Double> mat = t.tree.matrixOf(parentObj);
         // ① 资格线（限分簇节点集合内——主语隔离后=仓内对，跨仓对不参与本仓资格线）；
         // 仓内无已评对直接 0 批（该仓退化由调用方处理）
         Set<String> inSeg = new LinkedHashSet<String>();
@@ -3097,7 +3188,9 @@ public final class SemQuestServer {
      * 打分失败/开关关闭记 act.matrix-skip 后跳过（矩阵是分簇增强信号，失败退纯维度兜底不阻断业务）。
      * 调用方与树操作同请求线程串行，矩阵写不加锁（与生长/延伸钩子同语境）。
      */
-    private static void scoreNewBranch(Table t, String parent, String newName) {
+    private static void scoreNewBranch(Table t, SemQuestTree.SemNode parentObj, SemQuestTree.SemNode newNodeObj) {
+        String parent = parentObj == null ? null : parentObj.name;
+        String newName = newNodeObj == null ? null : newNodeObj.name;
         if (!t.tree.dimMatrixOn() || !t.tree.dimPairReady()) {
             Map<String, Object> gd = new LinkedHashMap<String, Object>();
             gd.put("node", newName);
@@ -3108,11 +3201,11 @@ public final class SemQuestServer {
         }
         try {
             List<String[]> cands = new ArrayList<String[]>();
-            double wd = t.tree.dimOf(newName);
-            for (String[] n : t.tree.branchView(parent)) {
+            double wd = t.tree.dimOf(newNodeObj);
+            for (String[] n : t.tree.branchView(parentObj)) {
                 if (n[0].equals(newName)) continue;
                 if (n[1] == null || n[1].trim().isEmpty()) continue;   // 无判据节点无从对谈
-                if (t.tree.pairOf(parent, newName, n[0]) != null) continue;   // 旧对已评：上三角增量
+                if (t.tree.pairOf(parentObj, newName, n[0]) != null) continue;   // 旧对已评：上三角增量
                 cands.add(n);
             }
             if (cands.isEmpty()) {
@@ -3136,7 +3229,7 @@ public final class SemQuestServer {
                 });
                 cands = new ArrayList<String[]>(cands.subList(0, mp));
             }
-            int wrote = t.tree.scoreMatrixPairs(parent, newName, cands);
+            int wrote = t.tree.scoreMatrixPairs(parentObj, newNodeObj, cands);
             if (wrote > 0) {
                 persistMatrix(t);
                 Map<String, Object> d = new LinkedHashMap<String, Object>();
@@ -3163,8 +3256,8 @@ public final class SemQuestServer {
     }
 
     /** 父节点属性解释（生长语境包 {parentAdd}；无此节点/ROOT/未配置回 ""——生成模板按根层措辞）。 */
-    private static String parentAddOf(Table t, String parent) {
-        String add = t.tree.nodeAdd(parent);
+    private static String parentAddOf(Table t, SemQuestTree.SemNode parentObj) {
+        String add = t.tree.nodeAdd(parentObj);
         return add == null ? "" : add.trim();
     }
 
@@ -3372,7 +3465,7 @@ public final class SemQuestServer {
      * subjects 名列表（无命中/前置不过线为 null）。命中后接画像增量窗口检查（§5）与相似度
      * 扫描融合（§6）。
      */
-    private static void commitSubjectAssign(Table t, String docId, SemQuestTree.SubjectAssign assign,
+    private static void commitSubjectAssign(Table t, String docId, SemQuestTree.AddReport rep, SemQuestTree.SubjectAssign assign,
                                             LinkedHashMap<String, Object> out,
                                             Config cfg, SwitchableBackend backend, GrowthState gstate) {
         if (assign == null) return;
@@ -3380,7 +3473,11 @@ public final class SemQuestServer {
         if (doc == null) return;
         doc.subjects = assign.hits.isEmpty() ? null : new ArrayList<String>(assign.hits);
         if (!assign.hits.isEmpty()) {
-            for (String leaf : doc.leaves) t.tree.attachSubjectLeaf(leaf, assign.hits);   // 落位叶补主语指针（viz 紫标随落位体现）
+            if (rep != null && rep.leafNodes != null && !rep.leafNodes.isEmpty()) {
+                for (SemQuestTree.SemNode lo : rep.leafNodes) t.tree.attachSubjectLeaf(lo, assign.hits);   // 对象版补指针：同名叶不再按名先序补错对象
+            } else {
+                t.tree.attachSubjectLeafIds(docId, assign.hits);   // 防御：报告缺失退按 doc 落位叶 id 反查叶对象
+            }
             t.tree.attachSubjectDocs(docId, assign.hits);   // 主语表 docIds 挂载（§5 画像窗口 / §7 纵向水位数据源）
             subjectProfileCheck(t, cfg, backend, gstate, assign.hits);   // §5/§6 画像增量与融合
             for (String name : assign.hits) subjectExtendCheck(t, cfg, backend, gstate, name);   // §7 纵向生长水位
@@ -3409,7 +3506,7 @@ public final class SemQuestServer {
         Trace.record(t.id, "act.subject-node",
                 "主语存量超限 → 纵向生长 · " + name + "（" + docs + " doc @ 判据节点 " + node + "）",
                 d, null, null, 0, 0, 0);
-        extendCore(t, node, false, cfg, backend, gstate, t.extend);
+        extendCore(t, t.tree.nodeOf(node), node, false, cfg, backend, gstate, t.extend);
     }
 
     /** 主语画像生成器（§5/§6）：mock 判定链路配 MockGenerator；真实链路 openrouter chat（同 grow 生成器，
@@ -3639,12 +3736,19 @@ public final class SemQuestServer {
         Files.write(Paths.get(t.file.toString() + ".matrix"), t.tree.matrixJson().getBytes(UTF8));
     }
 
-    /** 启动回灌相关度矩阵：文件缺失/坏损均静默跳过（矩阵丢了退纯维度兜底，不影响表可用）。 */
+    /** 启动回灌相关度矩阵：文件缺失/坏损均静默跳过（矩阵丢了退纯维度兜底，不影 响表可用）；
+     *  旧口径键回灌时一次性迁移（loadMatrixJson 内），迁移后立即落盘一次。 */
     private static void loadMatrix(Table t) {
         Path p = Paths.get(t.file.toString() + ".matrix");
         if (!Files.exists(p)) return;
         try {
-            t.tree.loadMatrixJson(new String(Files.readAllBytes(p), UTF8));
+            if (t.tree.loadMatrixJson(new String(Files.readAllBytes(p), UTF8))) {
+                try {
+                    persistMatrix(t);   // 旧键已升格：立即落盘（下次启动不再重复迁移）
+                } catch (Exception pe) {
+                    System.out.println("[矩阵迁移] 落盘失败 " + p.getFileName() + ": " + pe.getMessage());
+                }
+            }
         } catch (Exception e) {
             System.out.println("[载入] 跳过坏矩阵文件 " + p.getFileName() + ": " + e.getMessage());
         }
@@ -3661,12 +3765,20 @@ public final class SemQuestServer {
         if (!extendOnOf(cfg, gstate)) return;
         int watermark = extendWatermark(cfg);
         if (watermark <= 0) return;
-        for (String leaf : rep.leaves) {
+        for (int li = 0; li < rep.leaves.size(); li++) {
+            String leaf = rep.leaves.get(li);
             String target = leaf.endsWith(SemQuestTree.OTHER_SUFFIX)
                     ? leaf.substring(0, leaf.length() - SemQuestTree.OTHER_SUFFIX.length()) : leaf;
-            if (t.tree.extendDocCount(target) > watermark) {
+            SemQuestTree.SemNode targetObj;
+            if (li < rep.leafNodes.size() && rep.leafNodes.get(li) != null) {
+                targetObj = leaf.endsWith(SemQuestTree.OTHER_SUFFIX)
+                        ? t.tree.parentNodeOf(rep.leafNodes.get(li)) : rep.leafNodes.get(li);   // 兜底叶上溯宿主；真实叶即目标
+            } else {
+                targetObj = t.tree.nodeOf(target);   // 防御：leafNodes 缺失退按名（同名歧义低概率接受）
+            }
+            if (targetObj != null && t.tree.extendDocCount(targetObj) > watermark) {
                 if (!resetExtendStatus(t, target)) return;   // 已有延伸在跑：本条留给下一轮
-                extendCore(t, target, false, cfg, backend, gstate, t.extend);   // 表锁内同步执行（synchronized 可重入；画像由 extendCore 内部按节点主语指针取）
+                extendCore(t, targetObj, target, false, cfg, backend, gstate, t.extend);   // 表锁内同步执行（synchronized 可重入；画像由 extendCore 内部按节点主语指针取）
                 return;   // 一次落位最多触发一个，其余超水位叶由下次落位再触发
             }
         }
@@ -3674,10 +3786,16 @@ public final class SemQuestServer {
 
     /** 提交延伸任务（表锁内调用）：running 中幂等忽略；重置状态后交后台单工池。manual=手动触发（强制拆细，不受水位限制）。 */
     private static void submitExtend(Table t, String node, boolean manual, Config cfg, SwitchableBackend backend, GrowthState gstate) {
+        submitExtend(t, t.tree.nodeOf(node), node, manual, cfg, backend, gstate);   // 按名防御入口：viz 手动走路径版对象入口
+    }
+
+    /** 对象版提交：同名合法后按名定位有歧义，延伸入口一律传对象引用。 */
+    private static void submitExtend(Table t, SemQuestTree.SemNode nodeObj, String node, boolean manual, Config cfg, SwitchableBackend backend, GrowthState gstate) {
+        if (nodeObj == null) return;   // 节点已不存在：幂等忽略（不动延伸状态）
         if (!resetExtendStatus(t, node)) return;
         EXTEND_POOL.execute(new Runnable() {
             public void run() {
-                extendTask(t, node, cfg, backend, gstate);
+                extendTask(t, nodeObj, node, cfg, backend, gstate);
             }
         });
     }
@@ -3705,11 +3823,11 @@ public final class SemQuestServer {
     }
 
     /** 异步手动延伸任务：后台单工线程 + 独立 extend 会话（进度条可视）；水位触发改走同步 extendCore（事件并入 add 会话）。 */
-    private static void extendTask(Table t, String node, Config cfg, SwitchableBackend backend, GrowthState gstate) {
+    private static void extendTask(Table t, SemQuestTree.SemNode nodeObj, String node, Config cfg, SwitchableBackend backend, GrowthState gstate) {
         Trace.Session ts = Trace.beginSession(t.id, "extend", "纵向生长 @ " + node);   // session 开在任务线程（异步）；endSession 由任务体 finally 兜底
         try {
             pushRollbackSnapshot(t, ts == null ? -1L : ts.seq);   // 回退快照：延伸变更前
-            extendCore(t, node, true, cfg, backend, gstate, t.extend);
+            extendCore(t, nodeObj, node, true, cfg, backend, gstate, t.extend);
         } finally {
             Trace.endSession(ts);
         }
@@ -3725,7 +3843,7 @@ public final class SemQuestServer {
      * 生成器返回空（无更细区分）/ 达 growth.extend.maxNew / 撞名 / 层满 / 维度未递进 / 轮内零收编
      * （undoGrow 零模型回滚）；手动强制拆细不受水位限制（存量不足 2 条停）。全程可递复用于任意深度。
      */
-    private static void extendCore(Table t, String node, boolean manual, Config cfg, SwitchableBackend backend, GrowthState gstate, Table.ExtendStatus st) {
+    private static void extendCore(Table t, SemQuestTree.SemNode nodeObj, String node, boolean manual, Config cfg, SwitchableBackend backend, GrowthState gstate, Table.ExtendStatus st) {
         // 动作流：纵向生长（节点延伸）入口
         {
             Map<String, Object> ed = new LinkedHashMap<String, Object>();
@@ -3755,7 +3873,7 @@ public final class SemQuestServer {
                 }
                 SemQuestTree.ExtendPlan plan;
                 synchronized (t) {
-                    plan = t.tree.planExtend(node, sampleN);
+                    plan = t.tree.planExtend(nodeObj, sampleN);
                     int maxBranches = cfg.getInt("growth.maxBranches", 20);
                     if (plan.siblings.size() >= maxBranches) {
                         stop = "该层分支已满（growth.maxBranches=" + maxBranches + "）";
@@ -3780,7 +3898,7 @@ public final class SemQuestServer {
                 String profile;
                 boolean extendInject;
                 synchronized (t) {
-                    parentSubject = t.tree.nodeSubjectOf(node);
+                    parentSubject = t.tree.nodeSubjectOf(nodeObj);
                     profile = parentSubject == null || parentSubject.trim().isEmpty()
                             ? null : t.tree.subjectProfileOf(parentSubject);
                     extendInject = parentSubject == null || parentSubject.trim().isEmpty();
@@ -3829,16 +3947,17 @@ public final class SemQuestServer {
                 }
                 SemQuestTree.SubjectAttach subjAttach = null;
                 LinkedHashMap<String, Object> rec = new LinkedHashMap<String, Object>();
+                SemQuestTree.SemNode bObj = null;   // 新分支对象（同名合法后延伸链一律走对象引用）
                 synchronized (t) {
                     try {
-                        t.tree.addNode(node, b[0], b[1]);
+                        bObj = t.tree.addNode(nodeObj, b[0], b[1]);
                     } catch (IllegalArgumentException e) {
                         rolled++;
                         stop = "新分支撞名: " + b[0];
                         break;   // 树未变，无需落盘
                     }
-                    if (childDim != null) t.tree.setDim(b[0], childDim);   // 子维度回存节点（重启回放零模型恢复）
-                    if (pcPd > 0) t.tree.setDim(node, pcPd);   // 父维度同步存档（横向链后续验收基准）
+                    if (childDim != null) t.tree.setDim(bObj, childDim);   // 子维度回存节点（重启回放零模型恢复）
+                    if (pcPd > 0) t.tree.setDim(nodeObj, pcPd);   // 父维度同步存档（横向链后续验收基准）
                     rec.put("parent", node);
                     rec.put("name", b[0]);
                     rec.put("add", b[1]);
@@ -3848,7 +3967,7 @@ public final class SemQuestServer {
                     // 主语口径（延伸链）：父层有主语 → 子分支继承指针（生成端也未抽 subject；指针随节点，
                     // 轮内回滚 undoGrow 拆节点时一并消失）；父层无 → 字面登记（§3.3，随 undoGrow 撤销 §8.2）
                     if (!extendInject) {
-                        t.tree.setNodeSubject(b[0], parentSubject);
+                        t.tree.setNodeSubject(bObj, parentSubject);
                         rec.put("subject", parentSubject);   // 回放重建指针用
                         Map<String, Object> sd = new LinkedHashMap<String, Object>();
                         sd.put("node", b[0]);
@@ -3856,7 +3975,7 @@ public final class SemQuestServer {
                         Trace.record(t.id, "act.subject-node",
                                 "子分支继承主语 · " + parentSubject + "（判据节点 " + b[0] + "）", sd, null, null, 0, 0, 0);
                     } else {
-                        subjAttach = t.tree.attachSubject(b[0], b[2]);
+                        subjAttach = t.tree.attachSubject(bObj, b[2]);
                     }
                     if (subjAttach != null) {
                         rec.put("subject", subjAttach.name);   // 回放重建指针用（主语表由 subjects 键独立落盘）
@@ -3872,14 +3991,14 @@ public final class SemQuestServer {
                     }
                     persistTable(t);
                 }
-                scoreNewBranch(t, node, b[0]);   // 新分支创建打分钩子（锁外：内含模型请求；维度分已回存）
+                scoreNewBranch(t, nodeObj, bObj);   // 新分支创建打分钩子（锁外：内含模型请求；维度分已回存）
                 st.round = rounds + 1;
                 int movedThis = 0, judged = 0;
                 for (String[] d : plan.affected) {
                     st.current = "存量重判 " + judged + "/" + plan.affected.size();
                     double prob;
                     try {
-                        prob = t.tree.judgeOne(d[1], b[0], b[1], null).prob;   // 锁外调模型；no  不存储、由 no 模板现场推导；迁移重判不带维度题（验收已单独判过）
+                        prob = t.tree.judgeOne(d[1], bObj, b[1], null).prob;   // 锁外调模型（对象指针取主语行，指针已在上方主语登记段落好）；no 不存储、由 no 模板现场推导；迁移重判不带维度题（验收已单独判过）
                     } catch (IOException e) {
                         judged++;   // 单条判定失败视作不过门：留在原位
                         continue;
@@ -3887,7 +4006,7 @@ public final class SemQuestServer {
                     judged++;
                     boolean mv;
                     synchronized (t) {
-                        mv = t.tree.moveJudged(node, d[0], b[0], prob);   // 锁内短临界区移动
+                        mv = t.tree.moveJudged(nodeObj, d[0], bObj, prob);   // 锁内短临界区移动
                     }
                     if (mv) movedThis++;
                     st.rejudged = judgedBase + judged;
@@ -3896,7 +4015,7 @@ public final class SemQuestServer {
                 synchronized (t) {
                     if (movedThis == 0) {   // 验收未过：整枝回滚（undoGrow 零模型，存量原位还原）
                         try {
-                            t.tree.undoGrow(node, b[0]);
+                            t.tree.undoGrow(nodeObj, bObj);
                         } catch (Exception ignore) {
                             // 回滚失败极罕见（节点刚加进去）：留待人工清理
                         }
@@ -3995,9 +4114,11 @@ public final class SemQuestServer {
                 return;
             }
             String node = ((String) nv).trim();
+            List<String> path = pathOf(req);   // 同名消歧主通道：路径定位，node 名兜底
+            SemQuestTree.SemNode nodeObj = path != null ? t.tree.nodeAt(path) : t.tree.nodeOf(node);
             SemQuestTree.ExtendPlan pre;
             try {
-                pre = t.tree.planExtend(node, 1);   // 预检：不存在/兜底叶/choice 表在这里快速报错
+                pre = t.tree.planExtend(nodeObj, 1);   // 预检：不存在/兜底叶/choice 表在这里快速报错
             } catch (Exception e) {
                 json(ex, 400, "{\"error\":" + Json.str(e.getMessage()) + "}");
                 return;
@@ -4007,7 +4128,7 @@ public final class SemQuestServer {
                 return;
             }
             boolean already = "running".equals(t.extend.phase);
-            if (!already) submitExtend(t, node, true, cfg, backend, gstate);   // 手动=强制拆细，水位只管自动触发
+            if (!already) submitExtend(t, nodeObj, node, true, cfg, backend, gstate);   // 手动=强制拆细，水位只管自动触发
             LinkedHashMap<String, Object> out = t.extend.snapshot();
             out.put("alreadyRunning", Boolean.valueOf(already));
             json(ex, already ? 200 : 202, Json.write(out));
@@ -4173,7 +4294,7 @@ public final class SemQuestServer {
                 growOnFallback(t, id, ((String) cv).trim(), rep, out, cfg, backend, gstate,
                                             new LinkedHashMap<String, List<String[]>>(), subj);
                 // ④ 延迟提交（§8.4）：doc.subjects / 主语表 docIds + 画像窗口与纵向水位检查
-                commitSubjectAssign(t, id, subj, out, cfg, backend, gstate);
+                commitSubjectAssign(t, id, rep, subj, out, cfg, backend, gstate);
                 maybeExtendOnWatermark(t, rep, cfg, backend, gstate);   // 水位触发：落位叶堆积超限 → 后台延伸（不阻塞本请求）
                 out.put("stats", t.tree.statsLine());   // stats 后置：含生长重判与生成器的 token
                 persistTable(t);
@@ -4263,7 +4384,7 @@ public final class SemQuestServer {
                     // ③ 数据驱动生长：本条落位全为兜底叶（或空树根叶）→ 同步长新枝并收编（成功后本条 leaves 换新枝）
                     growOnFallback(t, id, ((String) cv).trim(), rep, r, cfg, backend, gstate, dimTmp, subj);
                     // ④ 延迟提交（§8.4）：doc.subjects / 主语表 docIds + 画像窗口与纵向水位检查
-                    commitSubjectAssign(t, id, subj, r, cfg, backend, gstate);
+                    commitSubjectAssign(t, id, rep, subj, r, cfg, backend, gstate);
                     maybeExtendOnWatermark(t, rep, cfg, backend, gstate);   // 水位触发：单线程池排队，本请求不等
                     results.add(r);
                     added++;
@@ -4860,6 +4981,35 @@ public final class SemQuestServer {
             }
         }
         return null;
+    }
+
+    /** 路径参数解析（同名消歧主通道）：JSON 数组字符串 → 祖先名列表（不含 ROOT）；非法/缺失返回 null。 */
+    private static List<String> pathParam(HttpExchange ex, String key) throws IOException {
+        String v = param(ex, key);
+        if (v == null || v.trim().isEmpty()) return null;
+        return parsePath(v);
+    }
+
+    /** 请求体路径解析：path 键为 JSON 字符串数组。 */
+    private static List<String> pathOf(Map<String, Object> req) {
+        Object p = req.get("path");
+        if (!(p instanceof String) || ((String) p).trim().isEmpty()) return null;
+        return parsePath((String) p);
+    }
+
+    private static List<String> parsePath(String json) {
+        try {
+            Object o = Json.parse(json);
+            if (!(o instanceof List)) return null;
+            List<String> out = new ArrayList<String>();
+            for (Object seg : (List<?>) o) {
+                if (!(seg instanceof String) || ((String) seg).trim().isEmpty()) return null;
+                out.add(((String) seg).trim());
+            }
+            return out.isEmpty() ? null : out;
+        } catch (Exception e) {
+            return null;   // 非法 path 回退按名（旧客户端兼容）
+        }
     }
 
     private SemQuestServer() {

@@ -1372,9 +1372,10 @@
       state.wraps = {};
       state.selectedRow = null;
       $('#tree').innerHTML = '<div class="loading">' + esc(T('tree.loading')) + '</div>';
+      subjectRetryLeft = 2;   // 本次进表允许两次静默重试
       const [nd] = await Promise.all([api(T0() + '/node'), loadSubjects()]);   // 根一层 + 主语表（树行画像用，失败降级只显示 chip）
       $('#tree').innerHTML = '';
-      $('#tree').appendChild(buildRow(nd.node, 0));
+      $('#tree').appendChild(buildRow(nd.node, 0, []));
       $('#detailEmpty').style.display = '';
       $('#detail').style.display = 'none';
       showTab('detail');
@@ -1411,21 +1412,25 @@
   // ── 逐层展开树 ─────────────────────────────────────────────────
 
   // 一行（图标+名+判据）+ 子容器；左键任意节点开右侧详情，内部节点同时展开/收起一层
-  function buildRow(node, depth) {
+  // 同名消歧：行携带祖先链 path（根为 []），树状态（expanded/containers/wraps）一律以路径 JSON 串为键
+  function buildRow(node, depth, path) {
+    path = path || [];
+    const pk = JSON.stringify(path);
     const wrap = document.createElement('div');
     wrap.className = 'node ' + (node.leaf ? 'leaf' : 'internal') + (node.other ? ' other' : '')
         + (depth === 0 ? ' root' : '');
-    state.wraps[node.name] = wrap;
+    state.wraps[pk] = wrap;
 
     const row = document.createElement('div');
     row.className = 'row clickable' + (node.other ? ' other' : '') + (node.docCount ? '' : ' zero');
     row.style.marginLeft = (depth * 18) + 'px';
     row.dataset.name = node.name;
+    row.dataset.path = pk;   // 祖先链：点击/右键/读写请求都按路径定位（同名各归各）
     row.dataset.depth = depth;
 
     const chev = document.createElement('span');
     chev.className = 'chev';
-    if (!node.leaf) chev.textContent = state.expanded.has(node.name) ? '▾' : '▸';
+    if (!node.leaf) chev.textContent = state.expanded.has(pk) ? '▾' : '▸';
     row.appendChild(chev);
 
     const icon = document.createElement('span');
@@ -1460,14 +1465,7 @@
     }
     if (node.subject === node.name && depth === 1) {   // 行右侧画像文字：只第一层主语分区节点显示（深层判据只留紫 chip），点击展开/收起
       const sm = subjectOf(node.subject);
-      if (sm && sm.profile) {
-        const prof = document.createElement('span');
-        prof.className = 'subj-inline';
-        prof.textContent = sm.profile;
-        prof.title = sm.name + '\n' + sm.profile + '\n' + T('subj.profHint');
-        prof.onclick = e => { e.stopPropagation(); prof.classList.toggle('open'); };
-        row.appendChild(prof);
-      }
+      if (sm && sm.profile) row.appendChild(makeSubjectInline(sm));   // 缓存未就绪时由 syncSubjectInline 事后回填
     }
     if (node.subject && node.subject !== node.name) {   // 挂载节点：右侧「归属主语」，点击在行下方展开/收起主语画像
       const own = document.createElement('span');
@@ -1510,56 +1508,70 @@
     const kids = document.createElement('div');
     kids.className = 'kids';
     wrap.appendChild(kids);
-    state.containers[node.name] = kids;
+    state.containers[pk] = kids;
 
-    if (state.expanded.has(node.name)) {
+    if (state.expanded.has(pk)) {
       if (node.children && node.children.length) {
-        for (const c of node.children) kids.appendChild(buildRow(c, depth + 1));
+        for (const c of node.children) kids.appendChild(buildRow(c, depth + 1, path.concat([c.name])));   // 子行路径=父行路径+子名（不含 ROOT，与 nodeAt 约定一致）
       } else {
-        loadChildren(node.name, depth).catch(e => toast(T('toast.loadFail') + ': ' + e, true));
+        loadChildren(node.name, depth, path).catch(e => toast(T('toast.loadFail') + ': ' + e, true));
       }
     }
     return wrap;
   }
 
   async function toggleNode(node, row) {
-    const kids = state.containers[node.name];
+    const pk = row.dataset.path;                  // 行自带祖先链（buildRow 写入）
+    const kids = state.containers[pk];
     const chev = row.querySelector('.chev');
     const depth = parseInt(row.dataset.depth, 10);
-    if (state.expanded.has(node.name)) {          // 再点收起
-      state.expanded.delete(node.name);
+    if (state.expanded.has(pk)) {          // 再点收起
+      state.expanded.delete(pk);
       kids.innerHTML = '';
       chev.textContent = '▸';
       return;
     }
-    state.expanded.add(node.name);                // 点一下查下一级
+    state.expanded.add(pk);                // 点一下查下一级
     chev.textContent = '…';
     try {
-      await loadChildren(node.name, depth);
+      await loadChildren(node.name, depth, JSON.parse(pk));
       chev.textContent = '▾';
     } catch (e) {
-      state.expanded.delete(node.name);
+      state.expanded.delete(pk);
       chev.textContent = '▸';
       toast(T('toast.loadFail') + ': ' + e, true);
     }
   }
 
-  async function loadChildren(name, depth) {
-    const d = await api(T0() + '/node?name=' + encodeURIComponent(name));
-    const kids = state.containers[name];
+  async function loadChildren(name, depth, path) {
+    const pk = JSON.stringify(path);
+    const hasPath = path && path.length;   // 根层无定位路径（根自身不进路径）：回退按名
+    const d = await api(T0() + '/node?' + (hasPath
+        ? 'path=' + encodeURIComponent(JSON.stringify(path))   // 路径定位：同名节点各取各的子层
+        : 'name=' + encodeURIComponent(name)));
+    const kids = state.containers[pk];
     if (!kids) return;
     kids.innerHTML = '';
-    for (const c of (d.node.children || [])) kids.appendChild(buildRow(c, depth + 1));
+    for (const c of (d.node.children || [])) kids.appendChild(buildRow(c, depth + 1, path.concat([c.name])));
   }
 
-  // 增长/分化后原位重建该节点（叶→内部节点也能正确换行）
-  async function refreshNode(name) {
-    const wrap = state.wraps[name];
+  // 增长/分化后原位重建该节点（叶→内部节点也能正确换行）；路径定位，同名节点各刷各的
+  async function refreshNode(path) {
+    const pk = JSON.stringify(path);
+    const wrap = state.wraps[pk];
     if (!wrap) return;
     const depth = parseInt(wrap.querySelector('.row').dataset.depth, 10);
-    const d = await api(T0() + '/node?name=' + encodeURIComponent(name));
-    state.expanded.add(name);
-    wrap.replaceWith(buildRow(d.node, depth));
+    const d = await api(T0() + '/node?path=' + encodeURIComponent(pk));
+    state.expanded.add(pk);
+    wrap.replaceWith(buildRow(d.node, depth, path));
+  }
+
+  // 服务端回执只有名字（growthStep.parent / 延伸节点）：同名行全部原位刷新（无害多刷）
+  function refreshNodeByName(name) {
+    for (const k of Object.keys(state.wraps)) {
+      const r = state.wraps[k].querySelector('.row');
+      if (r && r.dataset.name === name) refreshNode(JSON.parse(k)).catch(() => {});
+    }
   }
 
   $('#expandAll').onclick = async () => {
@@ -1568,15 +1580,15 @@
       state.mode = t.mode;
       renderStats(t);
       const acc = new Set();
-      (function collect(n) {
-        if (!n.leaf) { acc.add(n.name); (n.children || []).forEach(collect); }
-      })(t.root);
+      (function collect(n, path) {   // 展开状态以路径为键：同名节点展开互不干扰（键与 buildRow 同构）
+        if (!n.leaf) { acc.add(JSON.stringify(path)); (n.children || []).forEach(c => collect(c, path.concat([c.name]))); }
+      })(t.root, []);
       state.expanded = acc;
       state.containers = {};
       state.wraps = {};
       const box = $('#tree');
       box.innerHTML = '';
-      box.appendChild(buildRow(t.root, 0));
+      box.appendChild(buildRow(t.root, 0, []));
     } catch (e) {
       toast(T('toast.loadFail') + ': ' + e, true);
     }
@@ -1597,9 +1609,10 @@
   let extendTimer = null;
   let extendHideTimer = null;
 
-  async function triggerExtend(nodeName) {
+  async function triggerExtend(nodeName, path) {
     try {
-      const st = await apiSend(T0() + '/extend', 'POST', { node: nodeName });
+      const st = await apiSend(T0() + '/extend', 'POST',
+          path ? { node: nodeName, path: JSON.stringify(path) } : { node: nodeName });   // 路径优先定位，名兜底
       toast(st.alreadyRunning ? Tf('toast.extendRunning', { node: st.node }) : Tf('toast.extendStarted', { node: nodeName }));
       renderExtendBar(st);
       if (!extendTimer) pollExtend();
@@ -1654,7 +1667,7 @@
 
   async function refreshAfterExtend(nodeName) {
     if (!nodeName) return;
-    try { await refreshNode(nodeName); } catch (e) { /* 行不在视图内：忽略 */ }
+    refreshNodeByName(nodeName);   // 延伸回执只有名字：同名行全部刷新（无害多刷）
   }
 
   // ── 树体维护条：状态/水位常驻显示（running 1s · idle 8s 轮询）+ 手动触发 ──
@@ -1719,13 +1732,15 @@
       state.wraps = {};
       const box = $('#tree');
       box.innerHTML = '';
-      box.appendChild(buildRow(t.root, 0));   // 保留 state.expanded：维护不改展开状态
+      box.appendChild(buildRow(t.root, 0, []));   // 保留 state.expanded：维护不改展开状态
     } catch (e) { /* 静默 */ }
   }
 
   let menuEl = null;
   function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } }
   document.addEventListener('click', closeMenu);
+
+  const rowPath = row => JSON.parse(row.dataset.path || '[]');   // 行祖先链：菜单动作按路径定位同名节点
 
   function openMenu(x, y, node, row) {
     closeMenu();
@@ -1738,18 +1753,18 @@
     const editItem = () => {
       const e = document.createElement('div');
       e.textContent = T(state.mode === 'choice' ? 'menu.editChoice' : 'menu.editNoul');
-      e.onclick = () => { closeMenu(); openEditDialog(node); };
+      e.onclick = () => { closeMenu(); openEditDialog(node, rowPath(row)); };
       menuEl.appendChild(e);
     };
     {
       const item = document.createElement('div');
       item.textContent = T(state.mode === 'choice' ? 'menu.addChoice' : 'menu.addNoul');
-      item.onclick = () => { closeMenu(); openDialog(node); };
+      item.onclick = () => { closeMenu(); openDialog(node, rowPath(row)); };
       menuEl.appendChild(item);
       if (state.mode !== 'choice' && node.leaf && node.docCount > 0) {   // 延伸拆细：仅 noul 叶且有存量
         const ext = document.createElement('div');
         ext.textContent = T('menu.extend');
-        ext.onclick = () => { closeMenu(); triggerExtend(node.name); };
+        ext.onclick = () => { closeMenu(); triggerExtend(node.name, rowPath(row)); };
         menuEl.appendChild(ext);
       }
       if (row.dataset.depth !== '0') {        // 根节点不可改不可删
@@ -1757,7 +1772,7 @@
         const del = document.createElement('div');
         del.textContent = T('menu.del');
         del.style.color = '#d92d20';
-        del.onclick = () => { closeMenu(); confirmDelete(node); };
+        del.onclick = () => { closeMenu(); confirmDelete(node, rowPath(row)); };
         menuEl.appendChild(del);
       }
     }
@@ -1767,7 +1782,7 @@
     menuEl.style.top = Math.min(y, innerHeight - r.height - 8) + 'px';
   }
 
-  function openDialog(parentNode) {
+  function openDialog(parentNode, parentPath) {
     const choice = state.mode === 'choice';
     const scope = choice
         ? (parentNode.leaf ? T('dlg.scopeChoiceLeaf') : T('dlg.scopeChoiceInternal'))
@@ -1789,6 +1804,7 @@
     const val = id => ov.querySelector('#' + id).value.trim();
     ov.querySelector('#jn-ok').onclick = async () => {
       const body = { parent: parentNode.name, name: val('jn-name'), add: val('jn-add') };
+      if (parentPath) body.path = JSON.stringify(parentPath);   // 路径定位父节点（同名消歧），缺省回退按名
       if (!body.name || (!choice && !body.add)) { toast(T(choice ? 'dlg.errChoice' : 'dlg.errNoul'), true); return; }
       ov.querySelector('#jn-ok').disabled = true;
       try {
@@ -1798,7 +1814,7 @@
             .map(m => m.docId + ' ' + (+m.prob).toFixed(2)).join('、');
         toast(Tf('toast.added', { node: out.node, judged: out.judged }) +
               (movedTxt ? T('toast.movedIn') + movedTxt : T('toast.movedNone')));
-        await refreshNode(parentNode.name);
+        if (parentPath) await refreshNode(parentPath); else refreshNodeByName(parentNode.name);
       } catch (e) {
         toast(T('dlg.growFail') + ': ' + e, true);
         ov.querySelector('#jn-ok').disabled = false;
@@ -1808,15 +1824,26 @@
 
   // ── 修改节点（改名 + 改判据，零模型调用）──────────────────────
 
-  function renameKey(oldName, newName) {
-    if (state.expanded.has(oldName)) { state.expanded.delete(oldName); state.expanded.add(newName); }
-    if (state.containers[oldName]) { state.containers[newName] = state.containers[oldName]; delete state.containers[oldName]; }
-    if (state.wraps[oldName]) { state.wraps[newName] = state.wraps[oldName]; delete state.wraps[oldName]; }
-    const w = state.wraps[newName];
-    if (w) { const r = w.querySelector('.row'); if (r) r.dataset.name = newName; }
+  // 改名后键名重映射：改名节点及其全部后代的路径键整体前缀重写（expanded/containers/wraps）
+  function renameKey(parentPath, oldName, newName) {
+    const oldPk = JSON.stringify(parentPath.concat([oldName]));
+    const newPk = JSON.stringify(parentPath.concat([newName]));
+    const stem = oldPk.slice(0, -1);                 // '["A","B"'
+    const descMark = stem + ',';                     // 后代前缀 '["A","B",'
+    const nk = k => newPk.slice(0, -1) + k.slice(stem.length);   // 后代新键
+    for (const map of [state.containers, state.wraps]) {
+      for (const k of Object.keys(map)) {
+        if (k === oldPk || k.startsWith(descMark)) { map[nk(k)] = map[k]; delete map[k]; }
+      }
+    }
+    const remapped = new Set();
+    for (const k of state.expanded) remapped.add(k === oldPk || k.startsWith(descMark) ? nk(k) : k);
+    state.expanded = remapped;
+    const w = state.wraps[newPk];
+    if (w) { const r = w.querySelector('.row'); if (r) { r.dataset.name = newName; r.dataset.path = newPk; } }
   }
 
-  function openEditDialog(node) {
+  function openEditDialog(node, path) {
     const choice = state.mode === 'choice';
     const ov = openOverlay(
       '<div class="dialog">' +
@@ -1833,15 +1860,17 @@
     const val = id => ov.querySelector('#' + id).value.trim();
     ov.querySelector('#ed-ok').onclick = async () => {
       const body = { name: node.name, newName: val('ed-name'), add: choice ? (val('ed-add') || '') : (val('ed-add') || null) };
+      if (path) body.path = JSON.stringify(path);   // 路径定位（同名消歧），缺省回退按名
       if (!body.newName) { toast(T('dlg.errNameEmpty'), true); return; }
       ov.querySelector('#ed-ok').disabled = true;
       try {
         const out = await apiSend(T0() + '/node', 'PUT', body);
         ov.remove();
         const renamed = out.newName !== out.oldName;
-        if (renamed) renameKey(out.oldName, out.newName);
+        if (renamed && path) renameKey(path.slice(0, -1), out.oldName, out.newName);
         toast(Tf('toast.editDone', { name: out.newName }) + (renamed ? Tf('toast.renamed', { old: out.oldName }) : ''));
-        if (out.parent) await refreshNode(out.parent);
+        const parentPath = path && path.length ? path.slice(0, -1) : null;
+        if (parentPath) await refreshNode(parentPath); else if (out.parent) refreshNodeByName(out.parent);
         if (state.selectedRow && !document.body.contains(state.selectedRow)) {
           state.selectedRow = null;
           $('#detail').style.display = 'none';
@@ -1856,7 +1885,7 @@
 
   // ── 删除节点（确认后删子树 + 清理落位）────────────────────────
 
-  function confirmDelete(node) {
+  function confirmDelete(node, path) {
     const ov = openOverlay(
       '<div class="dialog">' +
       '  <h3>' + esc(Tf('dlg.delTitle', { name: node.name })) + '</h3>' +
@@ -1868,22 +1897,25 @@
     ov.querySelector('#del-ok').onclick = async () => {
       ov.querySelector('#del-ok').disabled = true;
       try {
-        const out = await apiSend(T0() + '/node?name=' + encodeURIComponent(node.name), 'DELETE', null);
+        const out = await apiSend(T0() + '/node'
+            + (path ? '?path=' + encodeURIComponent(JSON.stringify(path))   // 路径优先（同名消歧），名兜底
+                    : '?name=' + encodeURIComponent(node.name)), 'DELETE', null);
         ov.remove();
         const removed = out.removed || [];
-        for (const n of removed) {
-          state.expanded.delete(n);
-          delete state.containers[n];
-          delete state.wraps[n];
-        }
-        if (state.selectedRow && removed.includes(state.selectedRow.dataset.name)) {
+        const pk = path ? JSON.stringify(path) : null;
+        const drop = pk ? (k => k === pk || k.startsWith(pk.slice(0, -1) + ','))   // 路径键清理：被删节点及全部后代，同名兄弟不受牵连
+                        : (k => removed.includes(k));   // 兜底：无路径退按名清理
+        for (const k of Object.keys(state.wraps)) if (drop(k)) delete state.wraps[k];
+        for (const k of Object.keys(state.containers)) if (drop(k)) delete state.containers[k];
+        state.expanded = new Set([...state.expanded].filter(k => !drop(k)));
+        if (state.selectedRow && drop(path ? state.selectedRow.dataset.path : state.selectedRow.dataset.name)) {
           state.selectedRow = null;
           $('#detail').style.display = 'none';
           $('#detailEmpty').style.display = '';
         }
         renderStats(out);
         toast(Tf('toast.delDone', { name: node.name, nodes: removed.length, docs: (out.docsRemoved || []).length }));
-        await refreshNode(out.parent);
+        if (path && path.length) await refreshNode(path.slice(0, -1)); else if (out.parent) refreshNodeByName(out.parent);
       } catch (e) {
         toast(T('dlg.delFail') + ': ' + e, true);
         ov.querySelector('#del-ok').disabled = false;
@@ -1899,16 +1931,17 @@
     state.selectedRow = rowEl;
     rowEl.classList.add('selected');
 
-    state.selName = name;   // 当前选中节点名（删除落位后重开详情用）
+    state.selName = name;   // 当前选中节点名（竞态守卫沿用；删除落位后重开详情用）
+    const pk = rowEl.dataset.path && rowEl.dataset.path !== '[]' ? rowEl.dataset.path : null;   // 根行无定位路径：回退按名；同名消歧靠祖先链
     $('#detailEmpty').style.display = 'none';
     const d = $('#detail');
     d.style.display = 'block';
     d.innerHTML = '<div class="loading">' + esc(T('detail.loading')) + '</div>';
     try {
-      const info = await api(T0() + '/leaf?name=' + encodeURIComponent(name));
+      const info = await api(T0() + '/leaf?' + (pk ? 'path=' + encodeURIComponent(pk) : 'name=' + encodeURIComponent(name)));
       state.ndName = info.leaf ? null : name;   // 节点直取响应的竞态守卫（选中已切换则丢弃）
       renderDetail(info);   // 详情接线：内部节点子树内容懒查 / 叶落位数据懒展开（详情只带前 3 条）
-      loadMatrixPanel(name);
+      loadMatrixPanel(name, pk || null);
     } catch (e) {
       d.innerHTML = '<div class="error">' + esc(e) + '</div>';
     }
@@ -1979,11 +2012,13 @@
     }
     $('#detail').innerHTML = html;
     if (isNode) {
-      loadNodeDocs(info.name);   // 内部节点：子树内容懒查（每次 10 条）
+      loadNodeDocs(info.name, false, JSON.stringify(info.path));   // 内部节点：子树内容懒查（每次 10 条，路径定位）
       const cmore = $('#child-more');
-      if (cmore) cmore.querySelector('summary').onclick = async () => {   // 子节点展开再查：拉全量重渲列表
+      if (cmore) cmore.querySelector('summary').onclick = async () => {   // 子节点展开再查：拉全量重渲列表（按详情路径定位）
         try {
-          const full = await api(T0() + '/node?name=' + encodeURIComponent(info.name));
+          const full = await api(T0() + '/node?' + (info.path.length
+              ? 'path=' + encodeURIComponent(JSON.stringify(info.path))   // 路径定位（同名消歧）
+              : 'name=' + encodeURIComponent(info.name)));   // 根层回退按名
           if (state.selName !== info.name) return;
           const list = $('#child-list');
           if (!list) return;
@@ -2024,10 +2059,12 @@
   });
 
   /** 节点直取：分页拉取子树落位内容（每次 10 条），填进详情面板；选中已切换则丢弃响应。 */
-  async function loadNodeDocs(name, append) {
+  async function loadNodeDocs(name, append, pathStr) {
     const offset = append ? (state.ndOffset || 0) : 0;
     try {
-      const nd = await api(T0() + '/docs?node=' + encodeURIComponent(name) + '&limit=10&offset=' + offset);
+      const nd = await api(T0() + '/docs?' + (pathStr && pathStr !== '[]'   // 路径优先（同名消歧），名兜底；根层无定位路径回退按名
+          ? 'path=' + encodeURIComponent(pathStr)
+          : 'node=' + encodeURIComponent(name)) + '&limit=10&offset=' + offset);
       if (state.ndName !== name) return;
       const head = $('#nd-head'), list = $('#nd-list');
       if (!head || !list) return;
@@ -2048,7 +2085,7 @@
       if (nd.truncated) {
         list.insertAdjacentHTML('beforeend',
             '<div class="d-more" id="nd-more">' + esc(Tf('detail.loadMore', { n: nd.total })) + '</div>');
-        $('#nd-more').onclick = () => loadNodeDocs(name, true);
+        $('#nd-more').onclick = () => loadNodeDocs(name, true, pathStr);
       }
     } catch (e) {
       if (state.ndName === name) {
@@ -2073,15 +2110,17 @@
       if ((info.docs || []).length < docN) {   // 详情只带了前 3 条：挂「加载更多」继续查
         host.insertAdjacentHTML('beforeend',
             '<div class="d-more" id="leaf-more">' + esc(Tf('detail.loadMore', { n: docN })) + '</div>');
-        $('#leaf-more').onclick = () => { $('#leaf-more').remove(); loadLeafDocs(info.name, info.docs.length); };
+        $('#leaf-more').onclick = () => { $('#leaf-more').remove(); loadLeafDocs(info.name, info.docs.length, JSON.stringify(info.path)); };
       }
     });
   }
 
   /** 叶落位分页续查：/docs 节点直取（每次 10 条），选中已切换则丢弃响应。 */
-  async function loadLeafDocs(name, offset) {
+  async function loadLeafDocs(name, offset, pathStr) {
     try {
-      const nd = await api(T0() + '/docs?node=' + encodeURIComponent(name) + '&limit=10&offset=' + offset);
+      const nd = await api(T0() + '/docs?' + (pathStr && pathStr !== '[]'   // 路径优先（同名消歧），名兜底；根层无定位路径回退按名
+          ? 'path=' + encodeURIComponent(pathStr)
+          : 'node=' + encodeURIComponent(name)) + '&limit=10&offset=' + offset);
       if (state.selName !== name) return;
       const host = $('#leaf-docs');
       if (!host) return;
@@ -2091,7 +2130,7 @@
       if (nd.truncated) {
         host.insertAdjacentHTML('beforeend',
             '<div class="d-more" id="leaf-more">' + esc(Tf('detail.loadMore', { n: nd.total })) + '</div>');
-        $('#leaf-more').onclick = () => { $('#leaf-more').remove(); loadLeafDocs(name, offset + nd.docs.length); };
+        $('#leaf-more').onclick = () => { $('#leaf-more').remove(); loadLeafDocs(name, offset + nd.docs.length, pathStr); };
       }
     } catch (e) {
       if (state.selName === name) {
@@ -2104,7 +2143,7 @@
   /** 节点详情「本层相关度」面板：所在层内其他分支按期望分降序（资格线两档徽标配色），
    *  未评对折叠附后；异步追加不阻塞主详情，选中已切换则丢弃响应。 */
   // 相关度面板：首屏服务端只查前 3 条已评（瘦身请求体）；「展开其余」再查全量，全量态未评保持折叠组
-  async function loadMatrixPanel(name, full) {
+  async function loadMatrixPanel(name, pathStr, full) {
     state.mName = name;
     let host = document.getElementById('mx-panel');
     if (!host) {
@@ -2114,7 +2153,8 @@
     }
     host.innerHTML = '<div class="mx-head">' + esc(T('detail.matrix')) + '</div><div class="loading">…</div>';
     try {
-      const mx = await api(T0() + '/matrix?name=' + encodeURIComponent(name) + (full ? '&limit=0' : '&limit=3'));   // 展开态显式拿全量，不吃服务端缺省
+      const mx = await api(T0() + '/matrix?' + (pathStr ? 'path=' + encodeURIComponent(pathStr)   // 路径优先（同名消歧），名兜底
+          : 'name=' + encodeURIComponent(name)) + (full ? '&limit=0' : '&limit=3'));   // 展开态显式拿全量，不吃服务端缺省
       if (state.mName !== name) return;
       let html = '<div class="mx-head">' + esc(T('detail.matrix')) +
           (mx.parent ? '<span class="dim">@ ' + esc(mx.parent) + '</span>' : '') + '</div>';
@@ -2159,7 +2199,7 @@
       }
       host.innerHTML = html;
       const more = host.querySelector('#mx-more');
-      if (more) more.querySelector('summary').onclick = () => loadMatrixPanel(name, true);
+      if (more) more.querySelector('summary').onclick = () => loadMatrixPanel(name, pathStr, true);
     } catch (e) {
       if (state.mName === name) {
         host.innerHTML = '<div class="mx-head">' + esc(T('detail.matrix')) + '</div>' +
@@ -2202,18 +2242,52 @@
   // ── 主语表面板（DESIGN-subject-node §10 ⑤：画像编辑 + 别名增删；数据 GET /subjects，编辑 POST /subjects）──
 
   let subjectsCache = [];
+  let subjectRetryLeft = 0;   // 进表拉主语表失败后的静默重试余量（重试成功即回填画像）
   const SIM_GATE_MARK = 0.85;   // subject.simGate 默认值：撞线行加 ⚠ 提示（配置值前端不可知，仅提示性标记）
 
   // 主语表单一缓存：树行画像（subjectOf）与主语表面板共用；openTable 时预拉，编辑后即时同步
   function subjectOf(name) { return subjectsCache.find(s => s.name === name) || null; }
 
+  // 主语分区行右侧画像 span（行内简述，点击开合；buildRow 与缓存回填共用）
+  function makeSubjectInline(sm) {
+    const prof = document.createElement('span');
+    prof.className = 'subj-inline';
+    prof.textContent = sm.profile;
+    prof.title = sm.name + '\n' + sm.profile + '\n' + T('subj.profHint');
+    prof.onclick = e => { e.stopPropagation(); prof.classList.toggle('open'); };
+    return prof;
+  }
+
+  // 主语缓存就绪后回填树行画像：首屏建行时缓存可能尚空（降级不阻塞进表），此处原位补上，无需整树重载
+  function syncSubjectInline() {
+    for (const k of Object.keys(state.wraps)) {
+      const w = state.wraps[k], r = w.querySelector('.row');
+      if (!r || r.dataset.depth !== '1') continue;   // 与 buildRow 同口径：只第一层主语分区行
+      const sm = subjectOf(r.dataset.name);
+      if (!sm || !sm.profile) continue;
+      const old = r.querySelector(':scope > .subj-inline');
+      if (old) {   // 建行时已烙上：画像编辑后同步更新文案
+        old.textContent = sm.profile;
+        old.title = sm.name + '\n' + sm.profile + '\n' + T('subj.profHint');
+        continue;
+      }
+      r.appendChild(makeSubjectInline(sm));
+    }
+  }
+
   async function loadSubjects(strict) {
     try {
       const d = await api(T0() + '/subjects');
       subjectsCache = d.subjects || [];
+      subjectRetryLeft = 0;
+      syncSubjectInline();   // 缓存就绪即回填（树未建时为空操作；画像编辑后树行同步更新）
     } catch (e) {
       if (strict) throw e;
       subjectsCache = [];   // 树行画像降级：无缓存只显示主语 chip，不阻塞进表
+      if (subjectRetryLeft > 0) {   // 失败静默重试（5s 后），成功即回填画像
+        subjectRetryLeft--;
+        setTimeout(() => loadSubjects(false), 5000);
+      }
     }
   }
 
@@ -3153,7 +3227,7 @@
           }
         }
         refreshLeafRows(hitLeaves);
-        for (const p of grownParents) refreshNode(p).catch(() => {});
+        for (const p of grownParents) refreshNodeByName(p);
       } catch (e) {
         out.innerHTML = '<div class="error">' + esc(e) + '</div>' + evHtml;
         return;
@@ -3206,10 +3280,13 @@
     return html + '</details>';
   }
 
-  // 已展开的落位叶原位刷新计数（落位 / 批量导入后）
+  // 已展开的落位叶原位刷新计数（落位 / 批量导入后）；回执只有名字，同名行全部刷（无害多刷）
   function refreshLeafRows(leaves) {
-    for (const lf of leaves) {
-      if (state.wraps[lf]) refreshNode(lf).catch(() => {});
+    const names = leaves instanceof Set ? leaves : new Set(leaves);
+    if (!names.size) return;
+    for (const k of Object.keys(state.wraps)) {
+      const r = state.wraps[k].querySelector('.row');
+      if (r && names.has(r.dataset.name)) refreshNode(JSON.parse(k)).catch(() => {});
     }
   }
 
@@ -3225,7 +3302,7 @@
     $('#q-out').innerHTML = html;
     renderStats(d);
     refreshLeafRows(r.leaves || []);
-    for (const gs of growthStepsOf(r)) if (gs.kept > 0) refreshNode(gs.parent).catch(() => {});
+    for (const gs of growthStepsOf(r)) if (gs.kept > 0) refreshNodeByName(gs.parent);
   }
 
   function renderAddBatch(d) {
@@ -3248,7 +3325,7 @@
       for (const gs of growthStepsOf(r)) if (gs.kept > 0) grownParents.add(gs.parent);
     }
     refreshLeafRows(hitLeaves);
-    for (const p of grownParents) refreshNode(p).catch(() => {});
+    for (const p of grownParents) refreshNodeByName(p);
   }
 
   // 生长步骤归一：服务端按主语分组生长后一条落位可能产生多条 growthStep（数组）——统一成列表供各读点遍历
