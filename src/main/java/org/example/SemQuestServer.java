@@ -2394,7 +2394,12 @@ public final class SemQuestServer {
         List<String[]> siblings = t.tree.branchView(parentObj);
         if (siblings == null) continue;
         int maxBranches = cfg.getInt("growth.maxBranches", 20);
-        if (siblings.size() >= maxBranches) {   // 护栏：层满先尝试降维腾名额，失败才拒绝
+        if (siblings.size() >= maxBranches) {   // 护栏：层满先尝试降维腾名额，失败才拒绝（dimReduce=false 时降维通道整体关闭）
+            if (!t.tree.dimReduceOn()) {
+                growthStep(out, parent, 0, 0, 0, 0, null, null,
+                        "该层分支已满（growth.maxBranches=" + maxBranches + "），降维开关关闭");
+                continue;
+            }
             Map<String, Object> rd = new LinkedHashMap<String, Object>();
             rd.put("parent", parent);
             rd.put("limit", maxBranches);

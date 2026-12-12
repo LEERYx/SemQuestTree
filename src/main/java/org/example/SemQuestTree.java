@@ -1520,6 +1520,11 @@ public final class SemQuestTree {
         return changed;
     }
 
+    /** 降维总开关读点（层满护栏用；dimReduce=false 时层满直接拒绝生长，不再尝试降维腾名额）。 */
+    public boolean dimReduceOn() {
+        return dimReduceOn;
+    }
+
     /** 降维配置热置：只影响 add 侧降维编排，不触碰已缓存查询结果。 */
     public void setDimReduce(boolean on, double containGate, boolean dimCheck, int batch) {
         dimReduceOn = on;
@@ -1962,11 +1967,6 @@ public final class SemQuestTree {
     }
 
     /** 按叶名取 Doc 列表（只读视图）。 */
-    public List<Doc> docsAt(String leafName) {
-        SemNode n = find(root, leafName);
-        return n == null ? Collections.<Doc>emptyList() : Collections.unmodifiableList(n.docs);
-    }
-
     public int docCount() {
         return docIndex.size();
     }
