@@ -2,12 +2,61 @@
   "note": "参数控制台文档：key=semquest.properties 配置键，doc=悬停显示的作用说明。hot=true 保存即写回配置文件并热载生效（≤2s）；hot=false 为进程级参数（locked=true 不可在线修改，重启生效）。dft=代码内默认值（配置文件缺省时的生效值）。",
   "groups": [
     {
+      "name": "记忆落位复核",
+      "items": [
+        {"key": "placement.extra", "label": "首次落位多挂复核", "type": "bool", "dft": "false", "hot": true, "doc": "限 noul 写入。强匹配和边缘分支同时过门时，仅复核边缘分支。每条记忆最多追加一次，超过 3 个边缘分支跳过。"},
+        {"key": "placement.strong", "label": "强匹配分数", "type": "number", "min": 0.01, "max": 1, "step": 0.01, "dft": "0.90", "hot": true, "doc": "首轮达到此分数的路径直接保留。需高于落位门控。"},
+        {"key": "placement.reject", "label": "复核排除线", "type": "number", "min": 0.01, "max": 1, "step": 0.01, "dft": "0.65", "hot": true, "doc": "复核分数同时低于此值和落位门控才排除。须低于强匹配分数。"},
+        {
+          "key": "placement.auto",
+          "label": "自动复核",
+          "type": "bool",
+          "dft": "false",
+          "hot": true,
+          "doc": "成功写入后检查待复核队列或按间隔抽查，每次最多一条。只自动迁移唯一兜底到明确分类。"
+        },
+        {
+          "key": "placement.interval",
+          "label": "抽查间隔",
+          "type": "int",
+          "dft": "20",
+          "hot": true,
+          "doc": "累计新增记忆达到此数时抽查。节点变化产生的待复核项优先处理。",
+          "min": 1,
+          "max": 100000,
+          "step": 1
+        },
+        {
+          "key": "placement.limit",
+          "label": "手动复核条数",
+          "type": "int",
+          "dft": "3",
+          "hot": true,
+          "doc": "每轮最多复核的记忆数。",
+          "min": 1,
+          "max": 20,
+          "step": 1
+        },
+        {
+          "key": "placement.budget",
+          "label": "每轮 Token 软上限",
+          "type": "int",
+          "dft": "12000",
+          "hot": true,
+          "doc": "按模型返回的输入输出用量累计，达到后停止下一次调用，单次调用可能超出。",
+          "min": 1,
+          "max": 100000,
+          "step": 1
+        }
+      ]
+    },
+    {
       "name": "全局门控与超时",
       "items": [
         { "key": "addGate", "label": "落位门控", "type": "number", "min": 0.01, "max": 1, "step": 0.05, "dft": "0.5", "hot": true,
           "doc": "add 逐层下行判定：分支 P(yes) ≥ 此值才继续下探收编。调高从严（宁落兜底不进错类），调低从松。热载应用到全部 noul 表。" },
         { "key": "questGate", "label": "检索门控", "type": "number", "min": 0.01, "max": 1, "step": 0.05, "dft": "0.3", "hot": true,
-          "doc": "quest 检索判据走「哪怕一丝关联」的卑微姿态，P(yes) ≥ 此值即命中下探。语义强度与落位不同，通常低于落位门控，宁宽进不错过。" },
+          "doc": "分支可能记录回答查询所需的某项事实时，P(yes) ≥ 此值即下探。最终文档另按文档过滤门槛筛选。" },
         { "key": "choiceGate", "label": "choice 采纳线", "type": "number", "min": 0.01, "max": 1, "step": 0.05, "dft": "0.6", "hot": true,
           "doc": "choice 表（单选逐层下行）整条路径概率连乘 ≥ 此值才算命中，低于即终止视为无命中。" },
         { "key": "questCacheSize", "label": "查询缓存容量", "type": "int", "min": 0, "max": 99999, "dft": "256", "hot": true,
@@ -23,8 +72,6 @@
           "doc": "add 落兜底叶时按内容生成新分支判据入树（断路层长新枝）。头栏 🌱 开关是运行时覆盖（优先于本值），重启回本值。" },
         { "key": "growth.maxNew", "label": "单次新枝数", "type": "int", "min": 1, "max": 10, "dft": "2", "hot": true,
           "doc": "单次横向生长最多生成的新分支数。" },
-        { "key": "growth.maxBranches", "label": "层分支上限", "type": "int", "min": 2, "max": 200, "dft": "20", "hot": true,
-          "doc": "层内分支数上限：达到即触发层满降维（主语隔离分簇抽公共上位父腾名额）；降维未腾出名额则拒绝生长。" },
         { "key": "growth.nearMiss.gate", "label": "高分落选信号线", "type": "number", "min": 0, "max": 1, "step": 0.05, "dft": "0.3", "hot": true,
           "doc": "断路层本次判定未过落位门控但 P ≥ 此值的分支判据注入生成语境，防生成相近分支（判据已有，零额外调用）。" },
         { "key": "growth.dimGate", "label": "维度验收开关", "type": "bool", "dft": "true", "hot": true,
@@ -56,6 +103,12 @@
           "doc": "单次打包判定条数（分批多次调用，单批 prompt 规模恒定）。" },
         { "key": "docFilter.maxLen", "label": "doc 截断上限", "type": "int", "min": 50, "max": 10000, "dft": "200", "hot": true,
           "doc": "判据里 doc 原文截断上限（字符）：只求判定相关性，防长文撑爆单批。" },
+        { "key": "quest.fallback", "label": "根兜底补检", "type": "bool", "dft": "false", "hot": true,
+          "doc": "未分区的 noul 树开启文档过滤后，主检空返或命中下层兜底时，独立过滤根兜底记忆。类目直返和待确认请求跳过。" },
+        { "key": "quest.nearMargin", "label": "临界分支复核分差", "type": "number", "min": 0, "max": 0.2, "step": 0.01, "dft": "0", "hot": true,
+          "doc": "0 关闭。未分区 noul 树过滤及可选兜底补检后仍空返时，复核根下分数最接近门槛且分差不超过此值的一个非空叶。独立过滤，共用补检候选上限和过滤总量预算。" },
+        { "key": "quest.fallbackLimit", "label": "补检候选上限", "type": "int", "min": 1, "max": 100, "dft": "10", "hot": true,
+          "doc": "根兜底和临界复核各最多追加一批。去重后超过此值、单批条数或剩余过滤额度时整批跳过。" },
         { "key": "docFilter.maxDocs", "label": "单次过滤总量上限", "type": "int", "min": 1, "max": 2000, "dft": "100", "hot": true,
           "doc": "单次 quest 待过滤 doc 总量上限（跨命中叶去重）：超过则响应 confirmRequired 返回未过滤结果，前端确认后带 confirm=true 重发才执行——大花销必须过用户点头这道闸。" }
       ]
@@ -72,25 +125,55 @@
       ]
     },
     {
-      "name": "层满降维",
+      "name": "弹性降维",
       "items": [
         { "key": "dimReduce", "label": "降维总开关", "type": "bool", "dft": "false", "hot": true,
-          "doc": "层内分支达 growth.maxBranches 且新内容落兜底时：主语隔离分簇→逐批点火抽公共上位父→全簇验收挂入，腾出层内名额。" },
-        { "key": "dimContainGate", "label": "contain 验收线", "type": "number", "min": 0, "max": 1, "step": 0.05, "dft": "0.8", "hot": true,
-          "doc": "降维 contain 验收：新父判据对簇内每个成员的包含 P 值 ≥ 此值，全过才整批挂入（全过才过，不做局部挂入）。" },
-        { "key": "dimCheck", "label": "父维度验收开关", "type": "bool", "dft": "true", "hot": true,
-          "doc": "新父维度分须小于簇内全部有分成员（父须更抽象，防拼接罗列推高维度）；false=跳过维度验收只看 contain。" },
-        { "key": "dimReduceBatch", "label": "点火批容量", "type": "int", "min": 2, "max": 20, "dft": "3", "hot": true,
-          "doc": "单个点火批的簇内成员数上限（批内 ≥2 才抽公共父，防单节点复述式抽父）。" },
-        { "key": "dimSweep", "label": "顺带收编开关", "type": "bool", "dft": "false", "hot": true,
-          "doc": "点火成功后层内剩余合格节点一次批量 contain 扫描，过线全部并入新父（每挂 1 个腾 1 名额）——分错簇的节点在这里被救回。" }
+          "doc": "按成员占比、平均包含分、区分度、可归纳性以 30/30/30/10 加权择优，降维失败允许继续生长。" },
+        { "key": "growth.maxBranches", "label": "目标节点数", "type": "int", "min": 2, "max": 200, "dft": "20", "hot": true,
+          "doc": "层内目标宽度。关闭降维时作为层内分支硬上限。" },
+        { "key": "dimReduceStart", "label": "开始尝试降维", "type": "int", "min": 2, "max": 400, "dft": "27", "hot": true,
+          "doc": "达到该节点数后，下次生长前尝试降维。不得低于目标节点数。缺省时按目标的 4/3 向上取整。" },
+        { "key": "dimReducePressure", "label": "扩大选种范围", "type": "int", "min": 2, "max": 800, "dft": "40", "hot": true,
+          "doc": "达到该节点数后，首批全部失败时可追加一批，首对明显领先而单独尝试时除外。不得低于开始尝试降维的节点数。缺省时为目标的两倍。" },
+        {"key": "dimReduceStep", "label": "常规新增间隔", "type": "int", "min": 1, "max": 32, "step": 1, "dft": "3", "hot": true, "doc": "首次达到触发线后，按本层新增直子数决定下次尝试。"},
+        {"key": "dimPressureStep", "label": "压力新增间隔", "type": "int", "min": 1, "max": 32, "step": 1, "dft": "2", "hot": true, "doc": "达到扩大选种水位后使用的新增直子间隔。"},
+        {"key": "dimReduceUrgent", "label": "每次尝试水位", "type": "int", "min": 2, "max": 1600, "step": 1, "dft": "16", "hot": true, "doc": "达到该宽度时每次生长前尝试，忽略冷却和退避。有效值不低于扩大选种水位，缺省为压力水位加 4。"},
+        {"key": "dimFailureBackoff", "label": "失败额外间隔上限", "type": "int", "min": 0, "max": 32, "step": 1, "dft": "2", "hot": true, "doc": "从连续第二次未收编起，每次多等一个新节点，成功清零。设为 0 禁用退避。"},
+        { "key": "dimContainGate", "label": "包含验收阈值", "type": "number", "min": 0, "max": 1, "step": 0.05, "dft": "0.8", "hot": true,
+          "doc": "成员的包含概率达到此值才可收编，至少两项过线后继续评估区分度。" },
+        { "key": "dimReduceParallel", "label": "并行候选数", "type": "int", "min": 1, "max": 8, "dft": "3", "hot": true,
+          "doc": "每批并行抽父与验收的种子对数上限，设为 1 时串行评估。" },
+        { "key": "dimSeedSoloGap", "label": "首对单独尝试分差", "type": "number", "min": 0, "max": 1, "step": 0.05, "dft": "0.20", "hot": true,
+          "doc": "矩阵选种时，首对排序分领先下一对可并行组合达到此值，本次只尝试首对，失败后也不追加第二批。设为 0 关闭分差限制，仍保留最强组合。" },
+        { "key": "dimSeedGate", "label": "正常选种门槛", "type": "number", "min": 0, "max": 2, "step": 0.05, "dft": "1.5", "hot": true,
+          "doc": "可归纳性矩阵选种的最低分。达到两水位的中点（向上取整）后，使用正常和压力门槛的均值。" },
+        { "key": "dimPressureGate", "label": "压力选种门槛", "type": "number", "min": 0, "max": 2, "step": 0.05, "dft": "1.1", "hot": true,
+          "doc": "达到扩大选种水位后的最低分，不得高于正常门槛。低于门槛时继续生长。" },
+        { "key": "dimMinCompression", "label": "最低压缩率", "type": "number", "min": 0, "max": 1, "step": 0.05, "dft": "0.30", "hot": true,
+          "doc": "生成与修订上限为两个种子判据总字数 × (1 − 最低压缩率)，向下取整。超长跳过模型验收。归属确定后再按实际收编成员复核压缩率。" },
+        { "key": "dimMinSeparation", "label": "最低区分度", "type": "number", "min": 0, "max": 1, "step": 0.05, "dft": "0.30", "hot": true,
+          "doc": "同一主语下，簇内与簇外成员平均包含概率之差的最低值。" },
+        { "key": "dimVerifySamples", "label": "每成员验证样本数", "type": "int", "min": 1, "max": 10, "dft": "1", "hot": true,
+          "doc": "从每个拟收编成员的子树抽取真实记忆验证父判据，样本不足时使用全部可用记忆。" },
+        { "key": "dimMaxFixes", "label": "最大自修正次数", "type": "int", "min": 0, "max": 5, "dft": "2", "hot": true,
+          "doc": "每个候选父判据的修订次数上限。0 为关闭修订，相同判据提前停止。" },
+        { "key": "dimCheck", "label": "记录降维父维度", "type": "bool", "dft": "true", "hot": true,
+          "doc": "降维时随验收请求记录父维度供观察。横向生长的维度验收由 growth.dimGate 控制。" },
+        { "key": "dimReduceBatch", "label": "局部收编上限", "type": "int", "min": 2, "max": 20, "dft": "3", "hot": true,
+          "doc": "关闭全层收编时每个新父最多接纳的成员数，抽父始终使用两个种子。" },
+        { "key": "dimSweep", "label": "全层收编开关", "type": "bool", "dft": "false", "hot": true,
+          "doc": "开启时最多收编目标宽度个成员，关闭时同时受 dimReduceBatch 限制。均按同主语全组评估覆盖率与区分度。" }
       ]
     },
     {
-      "name": "相关度矩阵分簇",
+      "name": "可归纳性矩阵选种",
       "items": [
         { "key": "dimMatrix", "label": "矩阵分簇开关", "type": "bool", "dft": "false", "hot": true,
-          "doc": "相关度矩阵×维度双信号分簇：开=矩阵就绪时 argmax 落座分簇（仓内截尾均值资格线+唯一最强伙伴，不硬分允许落单），关=纯维度 θ 断裂切批。新分支创建时四来源打分入阵。" },
+          "doc": "按原始可归纳性过线，剔除历史失败后锁定排序最高的同主语种子对，随后按分数依次选择不重叠的组合。关闭或缺模板时按维度相近选种。" },
+        { "key": "dimSeedNeighborBonus", "label": "邻域相似度加分上限", "type": "number", "min": 0, "max": 1, "step": 0.05, "dft": "0.30", "hot": true,
+          "doc": "按两端过线邻居的交集数除以并集数加分。只比较两端都已评分的同主语节点，按可比较节点占比折减。两个加分上限均设为 0 时恢复原分排序。" },
+        { "key": "dimSeedPotentialBonus", "label": "潜在收编量加分上限", "type": "number", "min": 0, "max": 1, "step": 0.05, "dft": "0.20", "hot": true,
+          "doc": "按两端都达到正常门槛的邻居占额外可收编名额的比例加分，受可比较节点占比限制。预留一个外部节点用于区分度验收。实际收编仍须逐项验收。" },
         { "key": "dimMatrixMaxPairs", "label": "单次打分对数上限", "type": "int", "min": 0, "max": 1000, "dft": "0", "hot": true,
           "doc": "单次打包打分的对数上限保险丝（0=不限）：防超大层一次性打分请求过大。" }
       ]
@@ -111,7 +194,9 @@
         { "key": "subject.maxDocs", "label": "主语存量上限", "type": "int", "min": 8, "max": 2000, "dft": "64", "hot": true,
           "doc": "主语名下 doc 存量上限：超过触发该主语承载节点纵向生长拆细。" },
         { "key": "quest.subjectGate", "label": "quest主语探测门", "type": "number", "min": 0.05, "max": 1, "step": 0.05, "dft": "0.6", "hot": true,
-          "doc": "分区表 quest 三段式第一段：主语探测题 P ≥ 此值的主语分区才并行下探（问「问题是否和该主语对象可能有关系」，宽语义故独立于 subject.gate）。未命中主语只跑无主语节点。" }
+          "doc": "分区表 quest 三段式第一段：主语探测题 P ≥ 此值的主语分区才并行下探（问「问题是否和该主语对象可能有关系」，宽语义故独立于 subject.gate）。未命中主语只跑无主语节点。" },
+        { "key": "quest.repeatSubjectProfile", "label": "深层检索重复主语画像", "type": "bool", "dft": "false", "hot": true,
+          "doc": "主语探测和分区首层保留完整画像。关闭时，更深层只带主语名和检索句，减少重复输入。开启可恢复每层都带画像的行为。切换会清空检索缓存。" }
       ]
     },
     {

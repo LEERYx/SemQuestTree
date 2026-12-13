@@ -18,6 +18,9 @@ public interface DecisionBackend {
     /** 后端名（jev / openrouter / bailian），用于 Demo 选择与日志。 */
     String name();
 
+    /** 当前决策模型。没有可切换型号的后端使用后端名。 */
+    default String model() { return name(); }
+
     /**
      * 对一批问题做一次 noul 判定。
      *

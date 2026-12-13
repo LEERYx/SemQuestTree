@@ -63,25 +63,28 @@ public interface CriterionGenerator {
                                 List<String[]> siblings, List<String> samples, String subject,
                                 String subjectProfile, boolean injectSubject) throws IOException;
 
-    /** 降维抽父：为待收拢分支组 group（每项 {name, add}，按 dimReduceBatch 凑批，一次给出多个分支）
+    /** 降维抽父：为同主语种子对 group（每项 {name, add}）
      *  提出 1 个公共上位父分支（{name, add}），层满腾名额用；语义无法归纳时 branches 返回空。
      *  subject=仓主语名、profile=仓主语画像（主语隔离分簇产物；{profileLine} 行有画像才拼出
      *  「主语：名+画像」，无画像整行不出现）。 */
     GrowthResult reduce(String parentName, int limit, List<String[]> group, String subject, String profile) throws IOException;
 
-    /**
-     * 降维抽父修订（自修正轮，DESIGN-dim-matrix-cluster §6）：上次提出的父分支（name/add）验收后有
-     * 未过线子分支 fails（每项 {name, add}），已过线子名 passed，why=上轮验收未过的具体原因
-     * （contain 各子 P 值一览，或维度验收未过的父/成员维度分对比——动态反馈防修订重蹈拼接覆辙）
-     * ——带反馈修订父分支属性解释，使其涵盖全部子分支；返回修订版（branches[0]={name, add}），
-     * 生成方认为无法修订时 branches 空。subject=仓主语名、profile=仓主语画像（同 reduce，
-     * {profileLine} 行有画像才拼出「主语：名+画像」）；
-     * 模板未配置（prompt.dim.fix 缺失）抛 IllegalStateException，
-     * 编排层跳过修订轮退回现状。
-     */
+    /** 旧生成器可沿用原接口，编排层对所有实现执行相同的字数检查。 */
+    default GrowthResult reduce(String parentName, int limit, List<String[]> group, String subject,
+                                String profile, int maxChars) throws IOException {
+        return reduce(parentName, limit, group, subject, profile);
+    }
+
+    /** fails 给出需修订的种子，passed 给出需保留的范围，why 包含原因和反例。 */
     GrowthResult reduceFix(String parentName, int limit, String name, String add,
                            List<String[]> fails, List<String> passed, String why, String subject,
                            String profile) throws IOException;
+
+    default GrowthResult reduceFix(String parentName, int limit, String name, String add,
+                                    List<String[]> fails, List<String> passed, String why, String subject,
+                                    String profile, int maxChars) throws IOException {
+        return reduceFix(parentName, limit, name, add, fails, passed, why, subject, profile);
+    }
 
     /**
      * 主语画像生成（DESIGN-subject-node §5/§6）：当前画像 + 增量 doc 正文（融合场景=组内多画像
@@ -149,6 +152,7 @@ public interface CriterionGenerator {
                     .replace("{parentAdd}", parentAdd == null || parentAdd.trim().isEmpty()
                             ? "（根层，无父类约束——提出顶层大类）" : parentAdd)
                     .replace("{siblings}", siblingsBlock(siblings))
+                    .replace("{siblingNames}", growthNames(siblings))
                     .replace("{nearMisses}", nearMissesBlock(nearMisses))
                     .replace("{count}", String.valueOf(samples.size()))
                     .replace("{samples}", samplesBlock(samples))
@@ -166,6 +170,7 @@ public interface CriterionGenerator {
                     .replace("{parentAdd}", parentAdd == null ? "" : parentAdd)
                     .replace("{count}", String.valueOf(totalDocs))
                     .replace("{siblings}", siblingsBlock(siblings))
+                    .replace("{siblingNames}", growthNames(siblings))
                     .replace("{samples}", samplesBlock(samples))
                     .replace("{profileLine}", profileLine(subject, "这批内容谈论的主语对象；生成时贴合此语境", subjectProfile))
                     .replace("{subjectRules}", injectSubject && subjectRulesTemplate != null ? subjectRulesTemplate : "")
@@ -175,9 +180,19 @@ public interface CriterionGenerator {
 
         public GrowthResult reduce(String parentName, int limit, List<String[]> group, String subject,
                                    String profile) throws IOException {
+            return reduce(parentName, limit, group, subject, profile, -1);
+        }
+
+        String reductionVersion() {
+            return ReductionMemory.fingerprint(model, reduceTemplate, reduceFixTemplate);
+        }
+
+        public GrowthResult reduce(String parentName, int limit, List<String[]> group, String subject,
+                                   String profile, int maxChars) throws IOException {
             if (reduceTemplate == null)
                 throw new IllegalStateException("降维提示词未配置: prompt.dim.reduce");
             String prompt = reduceTemplate
+                    .replace("{maxChars}", maxChars < 0 ? "不限" : String.valueOf(maxChars))
                     .replace("{parent}", parentName)
                     .replace("{limit}", String.valueOf(limit))
                     .replace("{profileLine}", profileLine(subject, "这批分支谈论的主语对象；抽父时贴合此语境", profile))
@@ -188,9 +203,16 @@ public interface CriterionGenerator {
         public GrowthResult reduceFix(String parentName, int limit, String name, String add,
                                       List<String[]> fails, List<String> passed, String why, String subject,
                                       String profile) throws IOException {
+            return reduceFix(parentName, limit, name, add, fails, passed, why, subject, profile, -1);
+        }
+
+        public GrowthResult reduceFix(String parentName, int limit, String name, String add,
+                                      List<String[]> fails, List<String> passed, String why, String subject,
+                                      String profile, int maxChars) throws IOException {
             if (reduceFixTemplate == null)
                 throw new IllegalStateException("降维修订提示词未配置: prompt.dim.fix");
             String prompt = reduceFixTemplate
+                    .replace("{maxChars}", maxChars < 0 ? "不限" : String.valueOf(maxChars))
                     .replace("{parent}", parentName)
                     .replace("{limit}", String.valueOf(limit))
                     .replace("{name}", name)
@@ -249,7 +271,25 @@ public interface CriterionGenerator {
             return sb.toString();
         }
 
-        /** 现有子分支清单行（两种生成的 {siblings} 占位符共用）。 */
+        /** 生长默认只传有限类别名，旧模板的 {siblings} 仍提供完整判据。 */
+        static String growthNames(List<String[]> siblings) {
+            if (siblings.isEmpty()) return "（无）";
+            List<String> names = new ArrayList<>();
+            for (String[] sibling : siblings) {
+                if (names.size() == 12) {
+                    names.add("…");
+                    break;
+                }
+                names.add(shortText(sibling[0],16));
+            }
+            return String.join("、",names);
+        }
+
+        static String shortText(String value, int max) {
+            return value.codePointCount(0,value.length()) <= max ? value
+                    : value.substring(0,value.offsetByCodePoints(0,max)) + "…";
+        }
+
         private static String siblingsBlock(List<String[]> siblings) {
             StringBuilder sib = new StringBuilder();
             if (siblings.isEmpty()) {
@@ -343,11 +383,22 @@ public interface CriterionGenerator {
                 brs.add(bm);
             }
             d.put("branches", brs);
+            if ("reduce-fix".equals(kind)) {
+                // 修订依据仅供动作流核对，不能代替父子包含性验收。
+                for (String key : new String[]{"gap", "keep"}) {
+                    Object value = parsed.get(key);
+                    if (value instanceof String) d.put(key, value);
+                }
+            }
             String[] cap = Http.LAST_POST.get();
             Trace.record(traceTag, "llm.gen", genKindLabel(kind)
                     + " @ " + parentName + "（" + out.branches.size() + " 候选）",
                     d, cap == null ? null : cap[1], cap == null ? null : cap[2],
                     out.inputTokens, out.outputTokens, out.latencyMs);
+            // 只有明确返回空数组才能视为无法归纳。格式异常不进入失败记忆。
+            if (kind.startsWith("reduce") && out.branches.isEmpty()
+                    && (!(arr instanceof List) || !((List<?>) arr).isEmpty()))
+                throw new IOException("降维生成结果缺少有效的 branches 数组");
             return out;
         }
 
@@ -426,6 +477,7 @@ public interface CriterionGenerator {
         private static String genKindLabel(String kind) {
             return "extend".equals(kind) ? "延伸生成"
                     : "reduce".equals(kind) ? "降维抽父"
+                    : "reduce-fix".equals(kind) ? "降维修订"
                     : "subject-profile".equals(kind) ? "画像生成"
                     : "判据生成";
         }

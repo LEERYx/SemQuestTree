@@ -345,6 +345,13 @@
     max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-all;
     font-family: ui-monospace, Menlo, monospace; }
   .trace-dlg details { margin-top: 8px; }
+  .tr-seeds { overflow-x: auto; }
+  .tr-seeds table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .tr-seeds th, .tr-seeds td { border-bottom: 1px solid #e4e7ec; padding: 7px 6px; text-align: right; white-space: nowrap; }
+  .tr-seeds th { color: #5c6675; }
+  .tr-seeds tr > :first-child { text-align: left; min-width: 90px; white-space: normal; overflow-wrap: anywhere; }
+  .tr-seeds tr > :last-child { font-weight: 600; color: #2563eb; }
+  .tr-seeds p { color: #5c6675; font-size: 12px; line-height: 1.5; }
   .trace-dlg summary { cursor: pointer; font-size: 12.5px; color: #2563eb; margin-bottom: 6px; }
   .trace-more { text-align: center; padding: 8px 0 2px; color: #2563eb; font-size: 12.5px;
     cursor: pointer; border-top: 1px dashed #e4e7ec; margin-top: 6px; }
@@ -361,7 +368,7 @@
   .dim-mini { flex: none; color: #2563eb; font-size: 11px; font-family: ui-monospace, Menlo, monospace;
     padding: 1px 7px; border: 1px solid #c9d9ff; border-radius: 9px; }
 
-  /* 节点详情本层相关度（期望分 0~2 + 三档徽标） */
+  /* 节点详情本层可归纳性（期望分 0~2 + 三档徽标） */
   .mx-head { display: flex; align-items: baseline; gap: 8px; margin: 14px 0 6px;
     font-size: 12px; color: #8a93a3; border-top: 1px dashed #e4e7ec; padding-top: 12px; }
   .mx-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 12.5px; }
@@ -490,6 +497,7 @@
       <div class="q-modes" id="q-mainmodes">
         <button class="tab active" data-mode="add" data-i18n="q.modeAdd">落位 add</button>
         <button class="tab" data-mode="search" data-i18n="q.modeSearch">检索 search</button>
+        <button id="placement-btn" class="btn">落位复核</button>
         <span class="hint-dim" id="q-hint"></span>
       </div>
       <div class="q-modes" id="q-submodes" style="display:none">
@@ -594,9 +602,9 @@
       'detail.docDelFail': '删除失败',
       'detail.otherNoul': '兜底叶不参与判定请求（无判据）——本层无真实判据过门时落位于此',
       'detail.otherChoice': '兜底选项「以上都不符合」：本层无选项胜出，或胜出置信度低于采纳线 {gate} 时落位于此',
-      'detail.matrix': '本层相关度', 'detail.matrixEmpty': '（本层暂无矩阵对——新分支创建时自动补打分）',
-      'detail.matrixOff': '相关度矩阵未开启（dimMatrix=false 或缺 prompt.dim.pair 模板）',
-      'detail.relStrong': '强同域', 'detail.relWeak': '邻域', 'detail.relFar': '远隔', 'detail.relNone': '未评',
+      'detail.matrix': '本层可归纳性', 'detail.matrixEmpty': '（本层暂无矩阵对——新分支创建时自动补打分）',
+      'detail.matrixOff': '可归纳性矩阵未开启（dimMatrix=false 或缺 prompt.dim.pair 模板）',
+      'detail.relStrong': '易归纳', 'detail.relWeak': '边界存疑', 'detail.relFar': '难归纳', 'detail.relNone': '未评',
       'detail.relUnscoredN': '未评 · {n}',
       'q.modeAdd': '落位 add', 'q.modeSearch': '检索 search',
       'q.subSingle': '单条', 'q.subBatch': '批量',
@@ -704,6 +712,9 @@
       'trace.sessFile': '存档文件',
       'trace.detail': '详情',
       'trace.detailInfo': '关键信息',
+      'trace.pair': '种子对', 'trace.raw': '原分', 'trace.neighbors': '邻域相似度',
+      'trace.extra': '潜在额外成员', 'trace.coverage': '可比较比例', 'trace.rank': '排序分',
+      'trace.rankNote': '原分用于过线，排序分用于互斥配对。潜在人数仅为估计，实际收编以验收为准。',
       'trace.req': '▸ 完整请求体',
       'trace.resp': '▸ 完整响应体',
       'detail.dim': '维度',
@@ -906,6 +917,9 @@
       'trace.sessFile': 'Archive file',
       'trace.detail': 'Detail',
       'trace.detailInfo': 'Key info',
+      'trace.pair': 'Seed pair', 'trace.raw': 'Raw', 'trace.neighbors': 'Similarity',
+      'trace.extra': 'Potential extras', 'trace.coverage': 'Comparable', 'trace.rank': 'Rank score',
+      'trace.rankNote': 'The raw score determines eligibility. Rank scores guide disjoint pairing. Extra members still need to pass validation.',
       'trace.req': '▸ Full request body',
       'trace.resp': '▸ Full response body',
       'detail.dim': 'Dim',
@@ -973,6 +987,74 @@
     if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
     return d;
   }
+
+  document.getElementById('placement-btn').onclick = async () => {
+    const tid = state.tid, path = T0() + '/placement';
+    if (!tid) return;
+    const ov = openOverlay(`
+      <div class="dialog" style="width:min(680px,94vw);max-height:85vh;overflow:auto">
+        <h3>记忆落位复核</h3>
+        <div class="dlg-note" data-info>正在读取配置…</div>
+        <input data-ids placeholder="可填记忆 ID，用逗号分隔。留空优先复核受影响、兜底和多挂记忆">
+        <div data-report></div>
+        <div class="actions">
+          <button class="btn" data-close>关闭</button>
+          <button class="btn" data-run disabled>开始复核</button>
+          <button class="btn" data-apply disabled>应用所选</button>
+        </div>
+      </div>`);
+    const find = key => ov.querySelector('[data-' + key + ']');
+    const run=find('run'), apply=find('apply'), report=find('report');
+    const send = body => apiSend(path,'POST',body);
+    let plan;
+    find('close').onclick = () => ov.remove();
+    function render(p) {
+      plan=p;
+      run.disabled=false;
+      run.textContent=p ? '重新或继续复核' : '开始复核';
+      apply.disabled=!p || !p.proposed;
+      if (!p) return;
+      report.innerHTML = '<p>本轮 ' + p.rows.length + ' 条 · 建议 ' + p.proposed +
+        ' 条 · ' + p.calls + ' 次调用 · ' + p.tokens + ' tok</p>' +
+        (p.rows.length ? '' : '已完成本轮扫描。') +
+        p.rows.map((r,i) => `
+          <div style="border-top:1px solid #e4e7ec;padding:10px 0;font-size:13px;line-height:1.7">
+            <label>${r.after ? '<input type="checkbox" style="width:auto" value="'+i+'"> ' : ''}
+              <b>${esc(r.kind)}</b> · ${esc(r.id)}　${esc(r.content||'')}</label>
+            ${esc((r.before||[]).join(' / '))}${r.after ? ' → '+esc(r.after.join(' / ')) : ''}
+            <details><summary>查看判定依据</summary>
+              ${(r.evidence||[]).map(e=>esc(e.parent+' · '+e.stage+'　'+Object.entries(e.scores)
+                .map(([k,v])=>k+' '+Number(v).toFixed(2)).join('　'))).join('<br>')}
+            </details>
+          </div>`).join('');
+    }
+    run.onclick = async () => {
+      const ids = find('ids').value.split(/[,，\s]+/).filter(Boolean);
+      if (plan && plan.proposed && !await confirmDialog('新一轮会替换当前建议，继续吗？')) return;
+      run.disabled=apply.disabled=true;
+      run.textContent='复核中…';
+      try { render(await send({action:'preview',ids})); }
+      catch(e) { render(plan); toast(e.message,true); }
+    };
+    apply.onclick = async () => {
+      const ids=Array.from(report.querySelectorAll('input:checked'),el=>plan.rows[+el.value].id);
+      if (!ids.length) return toast('先勾选要应用的建议',true);
+      if (!await confirmDialog('修改 '+ids.length+' 条记忆的落位？未选建议将失效，可在事件流回退。')) return;
+      run.disabled=apply.disabled=true;
+      try {
+        const result=await send({action:'apply',plan:plan.plan,ids});
+        ov.remove();
+        if (state.tid===tid) await openTable(tid);
+        toast('已调整 '+result.applied+' 条记忆');
+      } catch(e) { run.disabled=false; toast(e.message,true); }
+    };
+    try {
+      const s=await apiSend(path,'GET');
+      find('info').textContent='自动复核'+(s.auto?'开启':'关闭')+' · 排队 '+s.queued+' 条 · 每轮最多 '+s.limit+
+        ' 条 · '+s.budget+' tok 软上限。开始复核会调用模型，勾选并应用后才会修改落位。';
+      render(s.pending);
+    } catch(e) { find('info').textContent=e.message; }
+  };
 
   /** 对话框骨架：挂遮罩、点遮罩关闭，返回 overlay 元素（内部控件由调用方接线）。 */
   function openOverlay(html) {
@@ -2140,9 +2222,9 @@
     }
   }
 
-  /** 节点详情「本层相关度」面板：所在层内其他分支按期望分降序（资格线两档徽标配色），
+  /** 节点详情「本层可归纳性」面板：所在层内其他分支按期望分降序（三档徽标配色），
    *  未评对折叠附后；异步追加不阻塞主详情，选中已切换则丢弃响应。 */
-  // 相关度面板：首屏服务端只查前 3 条已评（瘦身请求体）；「展开其余」再查全量，全量态未评保持折叠组
+  // 可归纳性面板：首屏服务端只查前 3 条已评（瘦身请求体）；「展开其余」再查全量，全量态未评保持折叠组
   async function loadMatrixPanel(name, pathStr, full) {
     state.mName = name;
     let host = document.getElementById('mx-panel');
@@ -2167,7 +2249,8 @@
         // 已评行渲染（前三条直接展示，其余折叠懒查）
         const mxScored = n => {
           const s = n.score;
-          const tag = s >= (mx.trimGate || 0) ? ['s', T('detail.relStrong'), '#2563eb']
+          const tag = s >= 1.5 ? ['s', T('detail.relStrong'), '#2563eb']
+              : s >= 0.5 ? ['w', T('detail.relWeak'), '#b45309']
               : ['f', T('detail.relFar'), '#98a2b3'];
           return '<div class="mx-row">' +
               '<span class="name">' + esc(n.name) + '</span>' +
@@ -2600,7 +2683,7 @@
     'act.subject-pre': '主语前置', 'act.subject-node': '主语登记', 'act.subject-alias': '主语别名',
     'act.subject-assign': '主语承接', 'act.subject-edit': '主语编辑', 'act.subject-zone': '主语归位',
     'act.subject-profile': '画像生成', 'act.subject-sim': '相似度扫描',
-    'act.subject-merge': '主语融合', 'act.subject-restructure': '分区重组', 'act.catscope': '类目收编'
+    'act.subject-merge': '主语融合', 'act.subject-restructure': '分区重组', 'act.fallback': '根兜底补检', 'act.catscope': '类目收编'
   };
 
   function paintTraceToggle() {
@@ -2870,6 +2953,7 @@
         + (s.rolledBack ? '<span class="rb-badge">' + esc(T('trace.rbBadge')) + '</span>' : '')
         + (rbable ? '<button class="btn tr-rb">⏪ ' + esc(T('trace.rb')) + '</button>' : '');
       if (rbable) row.querySelector('.tr-rb').onclick = (ev) => { ev.stopPropagation(); rollbackSession(s); };
+      syncTraceTotal(s, row);
       row.onclick = () => openTraceSession(s.file || s.seq);
       list.appendChild(row);
     }
@@ -2897,20 +2981,92 @@
   /** 单开一个会话：拉该请求的完整动作流，弹层内事件按序渲染（可再点详情看请求/响应体）。 */
   async function openTraceSession(file) {
     try {
-      const s = await api('/api/trace?file=' + encodeURIComponent(file));
+      const s = traceForDisplay(await api('/api/trace?file=' + encodeURIComponent(file)));
       const icon = { add: '📥', addBatch: '📥', quest: '🔍', extend: '🌲' }[s.action] || '🗂';
       let html = '<div class="dialog trace-dlg"><h3>' + icon + ' ' + esc(s.action || '') + ' · ' + esc(s.title || '') + '</h3>'
         + '<div class="tr-meta">' + esc(new Date(s.ts).toLocaleString())
         + (s.tableId ? ' · ' + esc(s.tableId) : '')
         + (s.tokens ? ' · Σ ' + esc(s.tokens) + ' tok（in ' + esc(s.inTok || 0) + ' / out ' + esc(s.outTok || 0) + '）' : '')
         + (s.file ? ' · ' + esc(T('trace.sessFile')) + ': ' + esc(s.file) : '') + '</div>';
-      html += '<h4>' + esc(T('trace.sessFlow')) + '（' + ((s.events || []).length) + '）</h4>';
+      const flow = withSeedLists(s.events || []);
+      html += '<h4>' + esc(T('trace.sessFlow')) + '（' + flow.length + '）</h4>';
       html += '<div id="sessFlow"></div>';
       openOverlay(html + '</div>');
-      renderTraceEvents($('#sessFlow'), s.events || []);
+      renderTraceEvents($('#sessFlow'), flow);
     } catch (e) {
       toast(T('trace.switchFail') + ': ' + e, true);
     }
+  }
+
+  // 仅调整展示。旧版降维动作重复记录了 llm.gen 的用量。
+  function traceForDisplay(session) {
+    const events = session.events || [];
+    if (!events.some(e => e.type === 'llm.gen' && (e.inTok || e.outTok))) return session;
+    let input = session.inTok || 0, output = session.outTok || 0;
+    const rows = events.map(e => {
+      if (e.type !== 'act.reduce' || !(e.inTok || e.outTok)) return e;
+      input -= e.inTok || 0;
+      output -= e.outTok || 0;
+      return { ...e, inTok: 0, outTok: 0 };
+    });
+    if (input < 0 || output < 0 || input + output === session.tokens) return session;
+    return { ...session, events: rows, inTok: input, outTok: output, tokens: input + output };
+  }
+
+  // 旧版未单独记录种子列表，仅从抽父请求的输入恢复，不读取验收结果。
+  function withSeedLists(events) {
+    const rows = [];
+    let trigger, pairs;
+    function flush() {
+      if (!trigger || !pairs.size) return;
+      const groups = Array.from(pairs.values());
+      const parent = trigger.detail.parent;
+      const names = groups.map(g => g.names.join(' / ')).join('、');
+      rows.splice(rows.indexOf(trigger) + 1, 0, {
+        type: 'act.reduce', ts: trigger.ts, seq: trigger.seq + '（还原）',
+        title: '降维分簇 @ ' + parent + '（' + groups.length + ' 组）· ' + names,
+        detail: { parent, groups }
+      });
+    }
+    for (const ev of events) {
+      const d = ev.detail || {};
+      if (ev.type === 'act.reduce' && d.siblings != null && d.limit != null) {
+        flush();
+        trigger = ev;
+        pairs = new Map();
+      } else if (trigger && ev.type === 'act.reduce' && d.groups) {
+        trigger = null;
+      } else if (trigger && ev.type === 'llm.gen' && d.kind === 'reduce' && d.parent === trigger.detail.parent) {
+        try {
+          const req = typeof ev.reqBody === 'string' ? JSON.parse(ev.reqBody) : ev.reqBody;
+          const prompt = req.messages[req.messages.length - 1].content;
+          const match = prompt.match(/种子对（名字：属性解释）：\r?\n- ([^：\n]+)：[^\n]*\n- ([^：\n]+)：/);
+          if (match) {
+            const names = match.slice(1);
+            pairs.set(JSON.stringify(names), { names });
+          }
+        } catch { /* 缺少完整请求时保留原事件 */ }
+      }
+      rows.push(ev);
+    }
+    flush();
+    return rows;
+  }
+
+  // 旧服务的列表只有存档总量。仅对可见写入会话校正一次，轮询复用数字。
+  const traceTotals = new Map();
+  function syncTraceTotal(session, row) {
+    if (!session.file || !session.tokens || !['add', 'addBatch', 'extend'].includes(session.action)) return;
+    const key = [session.file, session.ts, session.events, session.tokens].join(':');
+    if (!traceTotals.has(key)) {
+      const request = api('/api/trace?file=' + encodeURIComponent(session.file))
+        .then(data => traceForDisplay(data).tokens)
+        .catch(() => { traceTotals.delete(key); });
+      traceTotals.set(key, request);
+    }
+    traceTotals.get(key).then(total => {
+      if (total != null) row.querySelector('.tr-tok').textContent = 'Σ' + total + ' tok';
+    });
   }
 
   /** 动作流弹层默认展示的事件条数：超出部分折叠，点「全部事件」展开。 */
@@ -2948,6 +3104,19 @@
       list.appendChild(row);
   }
 
+  // 只读取选种时的分数，不从后续抽父结果推断。旧存档仍展示原始详情。
+  function seedScoreTable(groups) {
+    if (!Array.isArray(groups) || !groups.length || !groups.every(g => g && Array.isArray(g.names)
+        && [g.score, g.neighborSimilarity, g.potentialExtra, g.matrixCoverage, g.rankScore].every(Number.isFinite))) return '';
+    const labels = ['pair', 'raw', 'neighbors', 'extra', 'coverage', 'rank'];
+    const head = labels.map(key => '<th scope="col">' + esc(T('trace.' + key)) + '</th>').join('');
+    const rows = groups.map(g => '<tr><td>' + esc(g.names.join(' / ')) + '</td><td>' + g.score.toFixed(3) +
+      '</td><td>' + g.neighborSimilarity.toFixed(3) + '</td><td>' + g.potentialExtra +
+      '</td><td>' + Math.round(100 * g.matrixCoverage) + '%</td><td>' + g.rankScore.toFixed(3) + '</td></tr>').join('');
+    return '<div class="tr-seeds"><table><thead><tr>' + head + '</tr></thead><tbody>' + rows +
+      '</tbody></table><p>' + esc(T('trace.rankNote')) + '</p></div>';
+  }
+
   /** 详情弹层：类型元信息 + 关键信息 JSON + 可折叠的完整请求/响应体（尝试美化）。 */
   function openTraceDetail(ev) {
     const icon = TRACE_ICONS[ev.type] || '•';
@@ -2958,8 +3127,11 @@
       + (ev.inTok ? ' · in ' + esc(ev.inTok) + ' tok' : '')
       + (ev.outTok ? ' · out ' + esc(ev.outTok) + ' tok' : '') + '</div>';
     if (ev.detail && Object.keys(ev.detail).length) {
-      html += '<h4>' + esc(T('trace.detailInfo')) + '</h4>'
-        + '<pre class="tr-json">' + esc(JSON.stringify(ev.detail, null, 2)) + '</pre>';
+      const scores = ev.type === 'act.reduce' ? seedScoreTable(ev.detail.groups) : '';
+      const title = esc(T('trace.detailInfo'));
+      const json = '<pre class="tr-json">' + esc(JSON.stringify(ev.detail, null, 2)) + '</pre>';
+      html += scores ? scores + '<details><summary>' + title + '</summary>' + json + '</details>'
+                     : '<h4>' + title + '</h4>' + json;
     }
     if (ev.reqBody) {
       html += '<details open><summary>' + esc(T('trace.req')) + '</summary>'
@@ -3263,7 +3435,7 @@
       if (s.node === 'DOC_FILTER' && s.docs && s.docs.length) {
         // doc 过滤批次：可再展开看每条 doc 的原文与判定（含被滤掉的——ranked 只露过门内容）
         const kept = s.docs.filter(x => x.kept).length;
-        html += '<details class="judge" style="margin:4px 0 4px 14px"><summary><b>@DOC_FILTER</b> ' +
+        html += '<details class="judge" style="margin:4px 0 4px 14px"><summary><b>' + (s.supplement ? esc(s.supplement) : s.fallbackReason ? '根兜底补检 · ' + esc(s.fallbackReason) : '@DOC_FILTER') + '</b> ' +
             esc(Tf('quest.dfStep', { kept: kept, n: s.docs.length })) +
             ' <span class="dim">[' + s.latencyMs + 'ms · in ' + s.inputTokens + ' / out ' + s.outputTokens + ']</span></summary>';
         for (const dd of s.docs) {

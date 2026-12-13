@@ -29,6 +29,9 @@ public final class SwitchableBackend implements DecisionBackend {
     }
 
     @Override
+    public String model() { return target.model(); }
+
+    @Override
     public String name() {
         return target.name();
     }

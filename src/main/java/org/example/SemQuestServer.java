@@ -29,6 +29,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -283,6 +284,7 @@ public final class SemQuestServer {
                                 applyDimReduce(cfg, t.tree);
                                 applyDimMatrix(cfg, t.tree);
                                 applySubject(cfg, t.tree);
+                                applyExtra(cfg, t.tree);
                                 if (t.tree.autoZoneIfNeeded()) {   // 主语组热载开启后的自动分区（同载入口径）
                                     persistTable(t);
                                     System.out.println("[热载] 表「" + t.name + "」第一层自动重组为主语分区");
@@ -386,7 +388,7 @@ public final class SemQuestServer {
     }
 
     /** 一张表 = 一棵树：内存态 + 磁盘文件（tables/&lt;id&gt;.json）+ 增长/修改回放记录。 */
-    private static final class Table {
+    static final class Table {
         final String id;
         String name;      // 可改名（PUT /api/tables）
         String note;      // 可改备注
@@ -396,6 +398,8 @@ public final class SemQuestServer {
         final List<Map<String, Object>> grown;
         final List<Map<String, Object>> edits;
         volatile SemQuestTree tree;   // --reseed 时 schema 重建整体替换
+        final PlacementReview review = new PlacementReview();
+        final ReductionMemory failedSeeds = new ReductionMemory();
         final ExtendStatus extend = new ExtendStatus();   // 延伸任务状态（内存态不落盘，viz 进度条轮询）
         /** 回退快照栈（同步落盘 tables/&lt;id&gt;.json.snaps，重启回灌）：每次变更会话（add/addBatch/手动延伸）开始前压入，只能回退栈顶。 */
         final ArrayDeque<RollbackSnap> rollbackSnaps = new ArrayDeque<RollbackSnap>();
@@ -517,6 +521,7 @@ public final class SemQuestServer {
                 + (tree.choiceMode() ? "choice" : "noul") + "：落位 " + docs
                 + " · 增长 " + grown.size() + " · 修改 " + edits.size() + "（零模型调用）");
         Table t = new Table(id, name, note, createdAt, demo, tree, file, grown, edits);
+        t.failedSeeds.restore(m);
         if (!dangling.isEmpty()) persistTable(t);   // 摘除悬空后立即落盘自愈（否则重启又会读回悬空）
         return t;
     }
@@ -525,7 +530,7 @@ public final class SemQuestServer {
      * 回放增长/修改记录并挂正文（零模型调用）：先 grown 建新叶（attachPersisted 的
      * resolveLeaf 才可达），再 edits 对齐改名/判据，补齐兜底叶后挂 docs。
      */
-    private static int replayTableData(SemQuestTree tree, Map<String, Object> m,
+    static int replayTableData(SemQuestTree tree, Map<String, Object> m,
                                        List<Map<String, Object>> grown, List<Map<String, Object>> edits) {
         // 主语系统回放（DESIGN-subject-node）：主语表 + 主语相关度矩阵随表文件 灌回（缺键=空表，旧文件兼容）
         if (m.get("subjectMatrix") instanceof String) {
@@ -621,8 +626,12 @@ public final class SemQuestServer {
                 Map<?, ?> d = (Map<?, ?>) o;
                 List<String> leafRefs = new ArrayList<String>();
                 if (d.get("leafIds") instanceof List) {   // 新快照：按节点 id 精确挂载（同名叶无歧义）
-                    for (Object l : (List<?>) d.get("leafIds")) {
-                        leafRefs.add(String.valueOf(l));
+                    List<?> ids = (List<?>) d.get("leafIds");
+                    List<?> names = d.get("leaves") instanceof List ? (List<?>) d.get("leaves") : Collections.emptyList();
+                    for (int i = 0; i < ids.size(); i++) {
+                        String id = String.valueOf(ids.get(i));
+                        leafRefs.add(names.size() == ids.size()
+                                ? tree.recoverOtherRef(id, String.valueOf(names.get(i))) : id);
                     }
                 } else if (d.get("leaves") instanceof List) {   // 旧快照：按叶名回退（同名叶历史歧义，挂载后升级 id）
                     for (Object l : (List<?>) d.get("leaves")) {
@@ -682,6 +691,8 @@ public final class SemQuestServer {
         fresh.setPrompts(t.tree.prompts());   // 重播重建树同样注入提示词（下方 fresh.add 判定需要）
         applyTreeRuntime(cfg, fresh);   // 运行时配置重铺：同回退，快照不含树级运行时配置
         t.tree = fresh;
+        t.review.bind(fresh);
+        t.failedSeeds.restore(Collections.emptyMap());
         t.grown.clear();
         t.edits.clear();
         for (String[] d : Demo.DOCS) {
@@ -715,6 +726,7 @@ public final class SemQuestServer {
         m.put("docs", t.tree.docsSnapshot());
         m.put("subjects", t.tree.subjectsSnapshot());   // 主语表随表落盘（DESIGN-subject-node §8.3；旧文件无键回放为空表）
         m.put("subjectMatrix", t.tree.subjectMatrixJson());   // 主语相关度矩阵随表落盘
+        t.failedSeeds.writeTo(m);
         m.put("grown", t.grown);
         m.put("edits", t.edits);
         return m;
@@ -1240,7 +1252,7 @@ public final class SemQuestServer {
             } else if ("docs".equals(action)) {
                 new DocsHandler().handle(t, ex);
             } else if ("node".equals(action)) {
-                new NodeHandler().handle(t, ex);
+                new NodeHandler(cfg,backend).handle(t, ex);
             } else if ("matrix".equals(action)) {
                 new MatrixHandler().handle(t, ex);
             } else if ("gate".equals(action)) {
@@ -1267,6 +1279,39 @@ public final class SemQuestServer {
                     new AddBatchHandler(cfg, backend, gstate).handle(t, ex);
                 } finally {
                     Trace.endSession(ts);
+                }
+            } else if ("placement".equals(action)) {
+                if ("GET".equalsIgnoreCase(ex.getRequestMethod())) {
+                    t.review.bind(t.tree);
+                    PlacementReview.Plan plan=t.review.pending;
+                    Map<String,Object> status=new LinkedHashMap<>();
+                    status.put("limit",Math.max(1,Math.min(20,cfg.getInt("placement.limit",3))));
+                    status.put("budget",Math.max(1,Math.min(100000,cfg.getInt("placement.budget",12000))));
+                    status.put("auto","true".equalsIgnoreCase(cfg.get("placement.auto","false")));
+                    status.put("queued",t.review.queued());
+                    if (plan!=null && plan.revision==t.tree.placementRevision()
+                            && plan.policy.equals(reviewPolicy(backend,reviewTemplate(cfg))))
+                        status.put("pending",plan.report());
+                    json(ex,200,Json.write(status));
+                    return;
+                }
+                if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+                    ex.sendResponseHeaders(405,-1);
+                    return;
+                }
+                Trace.Session session = Trace.beginSession(t.id, "placement", "落位复核");
+                try {
+                    Map<String,Object> req = Json.parseObject(readBody(ex));
+                    Map<String,Object> result = placement(t,cfg,backend,req,session == null ? -1L : session.seq);
+                    json(ex,200,Json.write(result));
+                } catch (IllegalArgumentException e) {
+                    json(ex,400,Json.write(Collections.singletonMap("error",e.getMessage())));
+                } catch (IllegalStateException e) {
+                    json(ex,409,Json.write(Collections.singletonMap("error",e.getMessage())));
+                } catch (IOException e) {
+                    json(ex,500,Json.write(Collections.singletonMap("error","复核失败，未提交迁移")));
+                } finally {
+                    Trace.endSession(session);
                 }
             } else if ("rollback".equals(action)) {
                 Trace.Session ts = Trace.beginSession(t.id, "rollback", null);
@@ -1495,6 +1540,32 @@ public final class SemQuestServer {
 
     /** GET /api/t/&lt;id&gt;/node?name=X 单层展开；POST 增长；PUT 修改节点；DELETE 删除子树。 */
     private static final class NodeHandler extends BaseHandler {
+        private final Config cfg;
+        private final DecisionBackend backend;
+
+        NodeHandler(Config cfg, DecisionBackend backend) {
+            this.cfg=cfg;
+            this.backend=backend;
+        }
+
+        // Manual node edits have no enclosing add snapshot. Only propose changes here.
+        private void reviewNode(Table t, SemQuestTree.SemNode node) {
+            t.review.changed(t.tree,node);
+            if (t.review.queued()==0 || t.tree.choiceMode()
+                    || !"true".equalsIgnoreCase(cfg.get("placement.auto","false"))) return;
+            Trace.Session session=Trace.beginSession(t.id,"placement","节点变化后复核");
+            try {
+                Map<String,Object> request=new LinkedHashMap<>();
+                request.put("action","preview");
+                request.put("limit",1);
+                placement(t,cfg,backend,request,-1L);
+            } catch (IOException | RuntimeException e) {
+                Trace.record(t.id,"act.placement","节点已保存，复核未完成",null,null,null,0,0,0);
+            } finally {
+                Trace.endSession(session);
+            }
+        }
+
 
         void handle(Table t, HttpExchange ex) throws IOException {
             if ("GET".equalsIgnoreCase(ex.getRequestMethod())) {
@@ -1534,6 +1605,7 @@ public final class SemQuestServer {
                     rec.put("nodeId", rep.nodeRef.id);
                     t.grown.add(rec);
                     persistTable(t);
+                    reviewNode(t,rep.nodeRef);
                     scoreNewBranch(t, rep.parentRef, rep.nodeRef);   // 新分支创建打分钩子（失败不阻断加分支）
                     json(ex, 200, Json.write(reportMap(rep)));
                 } catch (IllegalArgumentException e) {
@@ -1561,6 +1633,7 @@ public final class SemQuestServer {
                     rec.put("add", rep.add);
                     t.edits.add(rec);
                     persistTable(t);
+                    reviewNode(t,t.tree.nodeById(rep.id));
                     LinkedHashMap<String, Object> out = new LinkedHashMap<String, Object>(t.tree.metaMap());
                     out.put("oldName", rep.oldName);
                     out.put("newName", rep.newName);
@@ -2048,6 +2121,21 @@ public final class SemQuestServer {
                                 ? ("true".equalsIgnoreCase(v) || "1".equals(v) || "开".equals(v) ? "true" : "false") : v);
                     }
                 }
+                if (updates.containsKey("dimSeedGate") || updates.containsKey("dimPressureGate")) {
+                    ReductionLimits limits = new ReductionLimits(cfg, updates);
+                    if (limits.pressureGate > limits.seedGate) {
+                        err(errors, "dimPressureGate", "压力选种门槛不能高于正常选种门槛");
+                        updates.clear();
+                    }
+                }
+                if (updates.containsKey("growth.maxBranches") || updates.containsKey("dimReduceStart")
+                        || updates.containsKey("dimReducePressure")) {
+                    ReductionLimits limits = new ReductionLimits(cfg, updates);
+                    if (limits.start < limits.target || limits.pressure < limits.start) {
+                        err(errors, "dimReduceStart", "请保持目标节点数 ≤ 开始尝试降维 ≤ 扩大选种范围");
+                        updates.clear();
+                    }
+                }
                 if (!updates.isEmpty()) {
                     writeProperties(Paths.get(System.getProperty("semquest.config", Config.DEFAULT_FILE)), updates);
                     cfg.reload();   // 立即生效；树级重铺（门控/docFilter/降维/主语组）由 2s watcher 完成并落盘
@@ -2074,6 +2162,7 @@ public final class SemQuestServer {
                 }
                 if ("text".equals(type)) return v.isEmpty() ? "不能为空" : null;
                 double num = Double.parseDouble(v);
+                if (!Double.isFinite(num)) return "须为有限数值";
                 Double mn = it.get("min") instanceof Number ? ((Number) it.get("min")).doubleValue() : null;
                 Double mx = it.get("max") instanceof Number ? ((Number) it.get("max")).doubleValue() : null;
                 if (mn != null && num < mn) return "低于下限 " + mn;
@@ -2091,6 +2180,7 @@ public final class SemQuestServer {
         private List<Object> injectValues(Object groups) {
             List<Object> out = new ArrayList<Object>();
             if (!(groups instanceof List)) return out;
+            ReductionLimits limits = new ReductionLimits(cfg);
             for (Object g : (List<Object>) groups) {
                 Map<String, Object> gm = castMap(g);
                 if (gm == null) continue;
@@ -2103,7 +2193,11 @@ public final class SemQuestServer {
                         Map<String, Object> oi = new LinkedHashMap<String, Object>(im);
                         String key = String.valueOf(im.get("key"));
                         String dft = im.get("dft") == null ? "" : String.valueOf(im.get("dft"));
-                        oi.put("value", cfg.get(key, dft));
+                        if ("dimReduceStart".equals(key)) oi.put("value", String.valueOf(limits.start));
+                        else if ("dimReducePressure".equals(key)) oi.put("value", String.valueOf(limits.pressure));
+                        else if ("dimReduceUrgent".equals(key)) oi.put("value", String.valueOf(limits.urgent));
+                        else if ("dimReduceParallel".equals(key)) oi.put("value", String.valueOf(limits.parallel));
+                        else oi.put("value", cfg.get(key, dft));
                         items.add(oi);
                     }
                 }
@@ -2393,38 +2487,18 @@ public final class SemQuestServer {
             String groupSubject = (String) one.get(3);
         List<String[]> siblings = t.tree.branchView(parentObj);
         if (siblings == null) continue;
-        int maxBranches = cfg.getInt("growth.maxBranches", 20);
-        if (siblings.size() >= maxBranches) {   // 护栏：层满先尝试降维腾名额，失败才拒绝（dimReduce=false 时降维通道整体关闭）
-            if (!t.tree.dimReduceOn()) {
-                growthStep(out, parent, 0, 0, 0, 0, null, null,
-                        "该层分支已满（growth.maxBranches=" + maxBranches + "），降维开关关闭");
-                continue;
-            }
-            Map<String, Object> rd = new LinkedHashMap<String, Object>();
-            rd.put("parent", parent);
-            rd.put("limit", maxBranches);
-            rd.put("siblings", siblings.size());
-            Trace.record(t.id, "act.reduce", "层满触发降维 @ " + parent
-                    + "（" + siblings.size() + "/" + maxBranches + "）", rd, null, null, 0, 0, 0);
-            boolean freed = false;
-            try {
-                freed = tryDimReduce(t, parentObj, parent, maxBranches, gen, dimTmp, out);
-            } catch (Exception e) {
-                growthStep(out, parent, 0, 0, 0, 0, null, null, "降维失败: " + e.getMessage());
-            }
-            if (!freed) {
-                growthStep(out, parent, 0, 0, 0, 0, null, null,
-                        "该层分支已满（growth.maxBranches=" + maxBranches + "），降维未腾出名额");
-                continue;
-            }
-            siblings = t.tree.branchView(parentObj);   // 降维成功：层内名额已腾出，刷新兄弟清单照常生长
-            if (siblings == null || siblings.size() >= maxBranches) {
-                growthStep(out, parent, 0, 0, 0, 0, null, null, "降维后层内仍满，放弃生长");
-                continue;
-            }
+        ReductionLimits limits = new ReductionLimits(cfg);
+        int target = limits.target;
+        if (!t.tree.dimReduceOn() && siblings.size() >= target) {
+            growthStep(out, parent, 0, 0, 0, 0, null, null, "降维关闭，已达分支上限 " + target);
+            continue;
+        }
+        if (t.tree.dimReduceOn() && siblings.size() >= limits.start) {
+            optimizeLayer(t, parentObj, parent, limits, gen, dimTmp);
+            siblings = t.tree.branchView(parentObj);
         }
         // 高分落选信号：断路层本次判定里未过落位门控但 P 值 ≥ growth.nearMiss.gate 的分支（判据已有，零额外调用）
-        List<String> nearMisses = collectNearMisses(t, rep, parent, cfg);
+        List<String> nearMisses = collectNearMisses(t, rep, parentObj, cfg);
         String parentAdd = rootIsLeaf && parent.equals(rootName) ? "" : parentAddOf(t, parentObj);
         // 动作流：横向生长触发事件（后续 llm.gen / act.rejudge / act.dim-check / act.rollback 依次跟随）
         Map<String, Object> td = new LinkedHashMap<String, Object>();
@@ -2571,6 +2645,7 @@ public final class SemQuestServer {
                 newLeafObj = gr.nodeRef;
                 newLeafAdd = b[1];
                 persistTable(t);
+                t.review.changed(t.tree,gr.nodeRef);
                 scoreNewBranch(t, parentObj, gr.nodeRef);   // 新分支创建打分钩子（维度分已回存，预筛可用）
                 break;   // 本条已收编：余下候选不再入树，免无效重判开销
             }
@@ -2619,22 +2694,105 @@ public final class SemQuestServer {
         }
     }
 
-    /**
-     * 层满降维编排（主语隔离分簇驱动）：① 主语隔离分簇（dimBatches：先按分支主语指针分仓——
-     * 主语优先占比大，不同主语不共簇不共父；各仓独立走矩阵路径=仓内截尾均值资格线+
-     * 唯一 argmax 最强伙伴+分值降序落座，落单者不进批不点火；仓内 0 批只退化该仓纯维度 θ 断裂切批；
-     * 分簇结果记 act.reduce）。② 逐批点火（用户拍板：分簇即定本层走向，批内不再逐个分流并入
-     * 已有父）——整批 gen.reduce 抽公共上位父，然后全簇验收：contain 每轮簇内全部成员一次问一遍
-     * （P ≥ dimContainGate）且新父判据维度真打分（dimScore，dimCheck 开关控制）小于簇内全部有分成员（父须更抽象）
-     * 才整批 reparentUnder 挂入新父（净腾 批成员数-1 名额）——全过才过，不做局部挂入；未全过
-     * 走判据修订（≤ max(2, floor(簇内节点数/2)) 轮，每轮修订后全簇重验），达上限仍不过整批弃置留层。
-     * ③ 全层顺带收编（dimSweep 开且点火成功）：层内剩余合格节点一次批量 contain 扫描，过线
-     * 全部挂入新父（每挂 1 个腾 1 名额）。返回 freed > 0（腾了部分也算有产出）；仍不足时调用方
-     * 降维后仍满放弃生长，但已重挂结构保留。
-     */
-    private static boolean tryDimReduce(Table t, SemQuestTree.SemNode parentObj, String parent, int maxBranches,
-                                        CriterionGenerator gen, Map<String, List<String[]>> dimTmp,
-                                        Map<String, Object> out) throws IOException {
+    /** 每次生长使用同一份水位与并发配置。旧配置按目标宽度推算两个水位。 */
+    static final class ReductionLimits {
+        final int target, start, pressure, parallel, samples, maxFixes;
+        final int normalStep, pressureStep, urgent, backoff;
+        final double seedGate, pressureGate, minCompression, minSeparation;
+        final double neighborBonus, potentialBonus, soloGap;
+
+        ReductionLimits(Config cfg) {
+            this(cfg, Collections.emptyMap());
+        }
+
+        ReductionLimits(Config cfg, Map<String, String> updates) {
+            target = Math.max(2, value(cfg, updates, "growth.maxBranches", 20));
+            start = value(cfg, updates, "dimReduceStart", target + (target + 2) / 3);
+            pressure = value(cfg, updates, "dimReducePressure", target * 2);
+            normalStep = Math.max(1, value(cfg, updates, "dimReduceStep", 3));
+            pressureStep = Math.max(1, value(cfg, updates, "dimPressureStep", 2));
+            urgent = Math.max(pressure, value(cfg, updates, "dimReduceUrgent", pressure + 4));
+            backoff = Math.max(0, value(cfg, updates, "dimFailureBackoff", 2));
+            parallel = Math.min(8, Math.max(1, value(cfg, updates, "dimReduceParallel", 3)));
+            samples = Math.min(10, Math.max(1, cfg.getInt("dimVerifySamples", 1)));
+            maxFixes = Math.min(5, Math.max(0, cfg.getInt("dimMaxFixes", 2)));
+            seedGate = decimal(cfg, updates, "dimSeedGate", 1.5);
+            pressureGate = decimal(cfg, updates, "dimPressureGate", 1.1);
+            neighborBonus = unitValue(cfg, updates, "dimSeedNeighborBonus", .30);
+            potentialBonus = unitValue(cfg, updates, "dimSeedPotentialBonus", .20);
+            soloGap = unitValue(cfg, updates, "dimSeedSoloGap", .20);
+            minCompression = cfg.getDouble("dimMinCompression", .30);
+            minSeparation = cfg.getDouble("dimMinSeparation", .30);
+        }
+
+        double seedThreshold(int width) {
+            if (width >= pressure) return pressureGate;
+            if (width >= start + (pressure - start + 1) / 2) return (seedGate + pressureGate) / 2;
+            return seedGate;
+        }
+
+        int charBudget(int childChars) {
+            return (int) Math.floor(childChars * (1 - minCompression) + 1e-9);
+        }
+
+        int capacity(SemQuestTree tree) {
+            return tree.dimSweepOn() ? target : Math.min(target, tree.dimReduceBatch());
+        }
+
+        private static double unitValue(Config cfg, Map<String, String> updates, String key, double fallback) {
+            double v = decimal(cfg, updates, key, fallback);
+            return Double.isFinite(v) && v >= 0 && v <= 1 ? v : fallback;
+        }
+
+        String policy(SemQuestTree tree, CriterionGenerator gen) {
+            String generation = gen instanceof CriterionGenerator.OpenRouterGenerator
+                    ? ((CriterionGenerator.OpenRouterGenerator) gen).reductionVersion() : gen.getClass().getName();
+            return ReductionMemory.fingerprint(generation, tree.reductionVersion(), target, minCompression,
+                    minSeparation, samples, maxFixes, tree.dimSweepOn(), tree.dimReduceBatch());
+        }
+
+        private static double decimal(Config cfg, Map<String, String> updates, String key, double fallback) {
+            return updates.containsKey(key) ? Double.parseDouble(updates.get(key)) : cfg.getDouble(key, fallback);
+        }
+
+        private static int value(Config cfg, Map<String, String> updates, String key, int fallback) {
+            return updates.containsKey(key) ? Integer.parseInt(updates.get(key)) : cfg.getInt(key, fallback);
+        }
+    }
+
+    private static void optimizeLayer(Table t, SemQuestTree.SemNode node, String parent, ReductionLimits limits,
+            CriterionGenerator gen, Map<String, List<String[]>> tmp) throws IOException {
+        int width = t.tree.branchView(node).size();
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("parent", parent);
+        detail.put("siblings", width);
+        detail.put("target", limits.target);
+        detail.put("limit", limits.start);
+        detail.put("pressure", limits.pressure);
+        detail.put("parallel", limits.parallel);
+        int remaining = t.failedSeeds.remaining(node, limits);
+        if (remaining > 0) {
+            detail.put("remaining", remaining);
+            Trace.record(t.id, "act.reduce", "降维冷却 @ " + parent + " · 还需新增 " + remaining + " 个节点",
+                    detail, null, null, 0, 0, 0);
+            return;
+        }
+        detail.put("seedGate", limits.seedThreshold(width));
+        detail.put("minCompression", limits.minCompression);
+        detail.put("minSeparation", limits.minSeparation);
+        detail.put("samples", limits.samples);
+        detail.put("maxFixes", limits.maxFixes);
+        Trace.record(t.id, "act.reduce", (width >= limits.pressure ? "容量压力" : "尝试降维")
+                + " @ " + parent + " · 当前 " + width + " / 目标 " + limits.target, detail, null, null, 0, 0, 0);
+        boolean success = tryDimReduce(t, node, parent, limits, gen, tmp);
+        t.failedSeeds.recordAttempt(node, success);
+        if (!success)
+            traceDim(t, parent, null, null, null, "deferred", "本层暂缓收拢，允许继续生长", 0, 0, 0);
+    }
+
+    /** 同层只读快照上选互斥种子、并行验收，解决归属冲突后在持表锁的请求线程统一重挂。 */
+    static boolean tryDimReduce(Table t, SemQuestTree.SemNode parentObj, String parent, ReductionLimits limits,
+                                        CriterionGenerator gen, Map<String, List<String[]>> dimTmp) throws IOException {
         if (!t.tree.dimAcceptReady()) {
             traceDim(t, parent, null, null, null, "no-template",
                     "验收题缺席（prompt.dim.reduce.contain 未配置），降维中止", 0, 0, 0);
@@ -2650,38 +2808,232 @@ public final class SemQuestServer {
             traceDim(t, parent, null, null, null, "skip", "分区路由层不参与降维", 0, 0, 0);
             return false;
         }
-        double containGate = t.tree.dimContainGate();
-        int batchSize = t.tree.dimReduceBatch();
-        boolean sweep = t.tree.dimSweepOn();
+
         String layerKey = t.tree.layerKey(parentObj);   // 同名层合法后降维缓存键走 layerKey（分区名/层名），同名层不互串
         List<String[]> tmp = dimTmp.get(layerKey);   // 本次 add 在本层已抽的降维父（防跨层/历史污染）
         if (tmp == null) dimTmp.put(layerKey, tmp = new ArrayList<String[]>());
         Set<String> tmpNames = new LinkedHashSet<String>();   // 已抽父不再作为待收拢节点遍历（第二次触发时快照会含它们）
         for (String[] p : tmp) tmpNames.add(p[0]);
-        Set<String> absorbed = new LinkedHashSet<String>();   // 已挂入新父的节点：换爹后仍在快照里，遍历须跳过
-        // ① 主语隔离分簇：先按分支主语指针分仓（主语优先），各仓独立走原有双信号分簇（结果已记事件）
-        List<DimBatch> batches = dimBatches(t, parentObj, parent, layer, tmpNames, absorbed, batchSize);
-        if (batches.isEmpty()) return false;
-        int freed = 0;
-        // ② 逐批点火：分簇即定本层走向（批内不再逐个分流并入已有父）；点火成功且 sweep
-        // 开则同仓顺带收编
-        for (DimBatch batch : batches) {
-            String batchProfile = batch.subject == null ? null : t.tree.subjectProfileOf(batch.subject);   // 仓主语画像：抽父/修订题面 {profileLine} 行有画像才拼出
-            List<String[]> batchNodes = batch.nodes;
-            List<String[]> pend = new ArrayList<String[]>();
-            for (String[] cur : batchNodes) {
-                if (absorbed.contains(cur[0]) || tmpNames.contains(cur[0])) continue;   // 前批收编/点火已处理
-                if (t.tree.isZoneNode(cur[0])) continue;   // 分区节点不收编（降维防护：路由层永不参与）
-                pend.add(cur);
-            }
-        // 点火组（≥2 才抽公共父，防单节点复述式抽父；超 batch 截前段，尾部节点留层等收编）
-        if (pend.size() < 2) {
-            if (!pend.isEmpty())
-                traceDim(t, parent, joinNames(pend), null, null, "skip",
-                        "批内仅剩 " + pend.size() + " 个可点火分支，不足以抽公共父", 0, 0, 0);
-            continue;
+        int width = layer.size();
+        boolean matrix = t.tree.dimMatrixOn() && t.tree.dimPairReady();
+        Map<String, SeedNeighborhood> neighborhoods = new LinkedHashMap<>();
+        List<SeedPair> seeds;
+        try {
+            seeds = reductionSeeds(t, parentObj, tmpNames, limits, width, matrix, neighborhoods);
+        } catch (IOException e) {
+            traceDim(t, parent, null, null, null, "deferred", "选种失败：" + e.getMessage(), 0, 0, 0);
+            return false;
         }
-        List<String[]> group = pend.size() > batchSize ? new ArrayList<String[]>(pend.subList(0, batchSize)) : pend;
+        t.failedSeeds.prune(parentObj);
+        String policy = seeds.isEmpty() ? null : limits.policy(t.tree, gen);
+        Map<String, Integer> skipped = new LinkedHashMap<>();
+        seeds.removeIf(seed -> {
+            ReductionMemory.Reason reason = t.failedSeeds.previous(policy, parentObj, seed.bucket.get(seed.first),
+                    seed.bucket.get(seed.second), limits.samples);
+            if (reason == null) return false;
+            skipped.merge(reason.label, 1, Integer::sum);
+            return true;
+        });
+        rankSeeds(seeds, neighborhoods, limits);
+        int batches = width >= limits.pressure ? 2 : 1;
+        for (int round = 1; round <= batches; round++) {
+            SeedBatch batch = new SeedBatch(seeds, limits, matrix);
+            List<SeedPair> selected = batch.selected;
+            recordSeeds(t, parent, batch, matrix, limits, width, seeds.size(), round,
+                    round == 1 ? skipped : Collections.emptyMap());
+            if (selected.isEmpty()) break;
+            // 新线程继承本次 Trace 会话，全部完成后再处理共享树结构。
+            List<CompletableFuture<ReductionCandidate>> tasks = new ArrayList<>();
+            for (SeedPair seed : selected) {
+                tasks.add(CompletableFuture.supplyAsync(() -> {
+                    try {
+                        return evaluateSeed(t, parentObj, parent, limits, gen, seed);
+                    } catch (IOException | RuntimeException e) {
+                        traceDim(t, parent, joinNames(seed.nodes), null, null, "skip",
+                                "候选评估失败：" + e.getMessage(), 0, 0, 0);
+                        return null;
+                    }
+                }, task -> new Thread(task, "semquest-reduce").start()));
+            }
+            List<ReductionCandidate> candidates = new ArrayList<>();
+            Set<String> used = new HashSet<>();
+            for (int i = 0; i < tasks.size(); i++) {
+                SeedPair seed = selected.get(i);
+                used.addAll(namesOf(seed.nodes));
+                ReductionCandidate candidate = tasks.get(i).join();
+                if (candidate != null) candidates.add(candidate);
+                else if (seed.failure != null)
+                    t.failedSeeds.remember(seed.failure, policy, parentObj, seed.bucket.get(seed.first),
+                            seed.bucket.get(seed.second), limits.samples);
+            }
+            List<ReductionCandidate> accepted = resolveClaims(t, parentObj, limits, candidates);
+            if (!accepted.isEmpty()) {
+                commitGroups(t, parentObj, tmp, accepted);
+                return true;
+            }
+            if (batch.solo) break;   // 领先明显时本轮只尝试首对，压力档也不立即补跑低分组合。
+            // 压力档第二批也不能重复使用首批的任何种子。
+            seeds.removeIf(seed -> used.contains(seed.first) || used.contains(seed.second));
+            if (seeds.isEmpty()) break;
+        }
+        return false;
+    }
+
+    private static void recordSeeds(Table t, String parent, SeedBatch batch, boolean matrix,
+                                    ReductionLimits limits, int width, int eligible, int round,
+                                    Map<String, Integer> skipped) {
+        double gate = limits.seedThreshold(width);
+        List<Map<String, Object>> groups = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        for (SeedPair seed : batch.selected) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("names", namesOf(seed.nodes));
+            item.put("maxChars", limits.charBudget(seed.chars));
+            item.put("subject", seed.subject);
+            item.put(matrix ? "score" : "dimGap", matrix ? seed.score : -seed.score);
+            if (seed.metrics != null) {
+                SeedNeighborhood.Metrics m = seed.metrics;
+                item.put("rankScore", seed.rank);
+                item.put("neighborSimilarity", m.similarity);
+                item.put("comparablePeers", m.comparable);
+                item.put("commonNeighbors", m.common);
+                item.put("matrixCoverage", m.coverage);
+                item.put("potentialExtra", m.potentialExtra);
+                item.put("extraCapacity", m.extraCapacity);
+            }
+            groups.add(item);
+            String label = joinNames(seed.nodes);
+            if (seed.metrics != null)
+                label += String.format(java.util.Locale.ROOT, "（原分 %.3f，排序 %.3f）", seed.score, seed.rank);
+            else if (matrix) label += String.format(java.util.Locale.ROOT, " (%.3f)", seed.score);
+            labels.add(label);
+        }
+        Map<String, Object> plan = new LinkedHashMap<>();
+        plan.put("parent", parent);
+        plan.put("groups", groups);
+        plan.put("mode", matrix ? "可归纳性" : "维度邻近");
+        plan.put("eligiblePairs", eligible);
+        int skippedCount = skipped.values().stream().mapToInt(Integer::intValue).sum();
+        if (skippedCount > 0) plan.put("skippedFailures", skipped);
+        plan.put("round", round);
+        String strategy = "";
+        if (matrix) {
+            plan.put("gate", gate);
+            plan.put("normalGate", limits.seedGate);
+            plan.put("neighborBonus", limits.neighborBonus);
+            plan.put("potentialBonus", limits.potentialBonus);
+            plan.put("soloGap", limits.soloGap);
+            plan.put("soloByGap", batch.solo);
+            if (batch.next != null) {
+                plan.put("nextDisjoint", namesOf(batch.next.nodes));
+                plan.put("rankGap", batch.gap);
+            }
+            if (batch.solo) strategy = String.format(java.util.Locale.ROOT,
+                    " · 领先下一可并行组合 %.3f，单独尝试首对", batch.gap);
+            else if (eligible > 1 && batch.next == null && limits.parallel > 1)
+                strategy = " · 首对优先，其余组合均与它重叠";
+            else if (eligible > 1) strategy = " · 首对优先";
+        }
+        Trace.record(t.id, "act.reduce", "降维种子列表 · 第 " + round + " 批 · "
+                + plan.get("mode") + (matrix ? " ≥ " + gate : "") + " · "
+                + (labels.isEmpty() ? "无合格种子对" : String.join("、", labels))
+                + strategy
+                + (skippedCount > 0 ? " · 跳过历史失败 " + skippedCount + " 对" : ""), plan, null, null, 0, 0, 0);
+    }
+
+    /** 各组保留自己的种子。其余成员按包含概率优先、综合分次优先确定唯一归属。 */
+    private static List<ReductionCandidate> resolveClaims(Table t, SemQuestTree.SemNode parent,
+            ReductionLimits limits, List<ReductionCandidate> candidates) {
+        candidates.sort((a, b) -> Double.compare(b.quality, a.quality));
+        Set<String> names = new HashSet<>();
+        List<ReductionCandidate> active = new ArrayList<>();
+        for (ReductionCandidate c : candidates) {
+            if (names.add(c.name)) active.add(c);
+            else traceDim(t, parent.name, joinNames(c.seed.nodes), c.name, c.scores,
+                    "spawn-rejected", "候选父同名，保留综合分更高的一组", 0, 0, 0);
+        }
+        // 有组因失去成员而不达标时，释放其占用的成员，再对余下候选分配。
+        while (!active.isEmpty()) {
+            Map<String, ReductionCandidate> owner = new LinkedHashMap<>();
+            for (ReductionCandidate c : active) {
+                owner.put(c.seed.first, c);
+                owner.put(c.seed.second, c);
+            }
+            for (ReductionCandidate c : active) {
+                for (String[] member : c.members) {
+                    String name = member[0];
+                    ReductionCandidate current = owner.get(name);
+                    if (current == null || (!current.seed.owns(name) && c.scores.get(name) > current.scores.get(name)))
+                        owner.put(name, c);
+                }
+            }
+            List<ReductionCandidate> result = new ArrayList<>();
+            ReductionCandidate rejected = null;
+            for (ReductionCandidate c : active) {
+                List<String[]> kept = new ArrayList<>();
+                for (String[] m : c.members) if (owner.get(m[0]) == c) kept.add(m);
+                ReductionCandidate finalGroup = new ReductionCandidate(c.seed, c.name, c.add, c.dim, kept, c.scores);
+                String reason = finalGroup.rejection(parent, limits);
+                if (reason != null) {
+                    rejected = c;
+                    traceDim(t, parent.name, joinNames(c.seed.nodes), c.name, c.scores,
+                            "spawn-rejected", "冲突重验 · " + reason + finalGroup.metrics(), 0, 0, 0);
+                    break;
+                }
+                result.add(finalGroup);
+            }
+            if (rejected == null) return result;
+            active.remove(rejected);
+        }
+        return Collections.emptyList();
+    }
+
+    private static void commitGroups(Table t, SemQuestTree.SemNode parent, List<String[]> tmp,
+                                     List<ReductionCandidate> groups) throws IOException {
+        // 先验证整批同级名字和对象身份，防止重挂到一半才发现计划已失效。
+        Set<String> names = new HashSet<>();
+        for (SemQuestTree.SemNode child : parent.children) names.add(child.name);
+        Set<String> moving = new HashSet<>();
+        for (ReductionCandidate c : groups) {
+            if (c.members.size() < 2) throw new IllegalStateException("抽父成员不足两个");
+            if (!names.add(c.name)) throw new IllegalStateException("降维父分支重名：" + c.name);
+            for (String[] member : c.members) {
+                if (!moving.add(member[0]) || !parent.children.contains(c.seed.bucket.get(member[0])))
+                    throw new IllegalStateException("降维成员归属冲突：" + member[0]);
+            }
+        }
+        List<SemQuestTree.SemNode> created = new ArrayList<>();
+        for (ReductionCandidate c : groups) {
+            SemQuestTree.SemNode node = t.tree.reparentUnder(parent, c.name, c.add, namesOf(c.members));
+            if (c.dim != null) t.tree.setDim(node, c.dim);
+            t.tree.setNodeSubject(node, c.seed.subject);
+            tmp.add(new String[]{node.name, node.add});
+            created.add(node);
+        }
+        t.failedSeeds.prune(parent);
+        persistTable(t);
+        persistMatrix(t);
+        for (int i = 0; i < groups.size(); i++) {
+            ReductionCandidate c = groups.get(i);
+            traceDim(t, parent.name, joinNames(t.tree.branchView(created.get(i))), c.name, c.scores, "spawned",
+                    "种子 " + joinNames(c.seed.nodes) + " · 净腾 " + (c.members.size() - 1) + " 名额" + c.metrics(),
+                    0, 0, 0);
+        }
+        for (SemQuestTree.SemNode node : created) scoreNewBranch(t, parent, node);
+    }
+
+    private static ReductionCandidate evaluateSeed(Table t, SemQuestTree.SemNode parentObj, String parent,
+            ReductionLimits limits, CriterionGenerator gen, SeedPair batch) throws IOException {
+        int maxBranches = limits.target;
+        int maxChars = limits.charBudget(batch.chars);
+        if (maxChars <= 0) {
+            batch.failure = ReductionMemory.Reason.LENGTH;
+            traceDim(t, parent, joinNames(batch.nodes), null, null, "skip",
+                    "字数预算不足 1 字，跳过生成", 0, 0, 0);
+            return null;
+        }
+        String batchProfile = batch.subject == null ? null : t.tree.subjectProfileOf(batch.subject);
+        List<String[]> group = batch.nodes;
         String newName = null;
         String newAdd = null;
         int genIn = 0, genOut = 0;
@@ -2689,13 +3041,14 @@ public final class SemQuestServer {
         for (int attempt = 1; attempt <= 2 && newName == null; attempt++) {
             CriterionGenerator.GrowthResult r;
             try {
-                r = gen.reduce(parent, maxBranches, group, batch.subject, batchProfile);
+                r = gen.reduce(parent, maxBranches, group, batch.subject, batchProfile, maxChars);
             } catch (IllegalStateException e) {   // reduce 模板未配置：整个机制不可用，别再空转
                 traceDim(t, parent, joinNames(group), null, null, "no-template", e.getMessage(), 0, 0, 0);
-                return false;
+                return null;
             }
             genIn += r.inputTokens; genOut += r.outputTokens; genLat += r.latencyMs;
             if (r.branches.isEmpty()) {   // 生成方认为无法归纳：整批跳过（节点留层，收编/后续轮次再定）
+                batch.failure = ReductionMemory.Reason.NO_PARENT;
                 traceDim(t, parent, joinNames(group), null, null, "skip",
                         "生成方认为无法归纳公共上位父", r.inputTokens, r.outputTokens, r.latencyMs);
                 break;
@@ -2712,411 +3065,453 @@ public final class SemQuestServer {
             newName = r.branches.get(0)[0];
             newAdd = r.branches.get(0)[1];
         }
-        if (newName == null) continue;   // 无法归纳/撞名耗尽：本批节点留层等收编/后续轮次
-        // 全簇验收 + 维度验收（用户拍板）：contain 每轮簇内全部成员一次问一遍（不只问上次未过的——
-        // 修订改了父判据，此前过线者必须重验）；contain 全过且新父判据维度真打分（dimScore）小于
-        // 簇内全部有分成员（父须更抽象）才整批挂入——全过才过，不做局部挂入；未全过走判据修订
-        // （≤ max(2, floor(簇内节点数/2)) 轮），达上限仍不过整批弃置留层（等 sweep/后续轮次）
-        int fixRounds = 0;
-        int maxRounds = Math.max(2, group.size() / 2);   // 下限 2：小簇一轮不够覆盖 contain→维度两段修订（trace-000004 实测：3 节点簇 contain 修好维度炸了已无轮次）
-        Map<String, Double> contains = new LinkedHashMap<String, Double>();
-        Map<String, Double> dims = new LinkedHashMap<String, Double>();   // reduce-check 随批维度题分（key=dim）
-        Double spawnDim = null;    // 新父维度分（真打分；打分失败不存假分，维度验收放行）
-        boolean ok = false;
-        String dimWhy = null;
-        while (true) {
-            contains = new LinkedHashMap<String, Double>();
-            dims = new LinkedHashMap<String, Double>();
-            List<String[]> passed = reduceAcceptCheck(t, newAdd, group, containGate, contains, dims);
-            boolean allContain = passed.size() == group.size();
-            dimWhy = null;
-            if (allContain && t.tree.dimCheckOn()) {
-                Double sd = dims.get("dim");   // 同请求随批维度分（零额外请求；dimCheck 关时题不发分不回）
-                if (sd == null) {
-                    try { sd = t.tree.dimScore(newAdd); } catch (IOException e) { sd = null; }   // 题缺席降级单独打分
-                }
-                if (sd == null) {
-                    // 打分失败（调用异常）：不存假分（宁缺毋假），维度验收放行
-                } else {
-                    spawnDim = sd;
-                    for (String[] c : group) {
-                        double cd = t.tree.dimOf(c[0]);
-                        if (cd > 0 && sd >= cd) {   // 维度越高粒度越细：父分须小于全部有分成员
-                            dimWhy = "新父维度 " + sd + " ≥ 成员「" + c[0] + "」维度 " + cd + "（父须更抽象）";
-                            break;
-                        }
-                    }
+        if (newName == null) return null;   // 无法归纳/撞名耗尽：本批节点留层等收编/后续轮次
+        Set<String> tried = new HashSet<>();
+        Map<String, String> coveredBy = new LinkedHashMap<>();
+        double previousMean = -1;
+        String lastFeedback = "";
+        String sampleDraft = null;
+        String missedSample = null;
+        SeedReview anchor = null;
+        String anchorDraft = null;
+        for (int round = 0; ; round++) {
+            tried.add(newAdd.replaceAll("\\s+", ""));
+            SeedReview review = reviewSeed(t, parentObj, limits, batch, newName, newAdd,
+                    maxChars, previousMean, round < limits.maxFixes);
+            if (review.candidate != null) {
+                ReductionCandidate candidate = review.candidate;
+                traceDim(t, parent, joinNames(group), newName, review.scores, "candidate",
+                        "可收编 " + joinNames(candidate.members) + candidate.metrics(), genIn, genOut, genLat);
+                return candidate;
+            }
+            if (review.reason == ReductionMemory.Reason.SAMPLE) {
+                sampleDraft = newAdd;
+                missedSample = review.why;
+            }
+            if (review.stop || round >= limits.maxFixes) {
+                batch.failure = sampleDraft != null && review.reason != null
+                        ? ReductionMemory.Reason.SAMPLE : review.reason;
+                traceDim(t, parent, joinNames(group), newName, review.scores, "spawn-rejected",
+                        review.why, genIn, genOut, genLat);
+                return null;
+            }
+            // 两稿各过一个种子时，以较弱一项得分更高的稿件为底稿。反馈、保留项与缺口必须来自同一稿。
+            String base = newAdd;
+            Map<String, Double> currentScores = review.scores;
+            String contrast = "";
+            if (sampleDraft == null && review.reason == ReductionMemory.Reason.CONTAINMENT
+                    && review.failed.size() == 1) {
+                if (anchor != null && !anchor.failed.get(0)[0].equals(review.failed.get(0)[0])
+                        && anchor.minimum >= review.minimum) {
+                    contrast = " · 上次改为「" + newAdd + "」虽补足「" + anchor.failed.get(0)[0]
+                            + "」，却丢失「" + review.failed.get(0)[0] + "」。回到底稿，保留原有概念，只提取补足缺口的最小差异。";
+                    base = anchorDraft;
+                    review = anchor;
+                } else if (anchor == null || review.minimum > anchor.minimum) {
+                    anchor = review;
+                    anchorDraft = newAdd;
                 }
             }
-            if (allContain && dimWhy == null) { ok = true; break; }   // 全过
-            if (fixRounds >= maxRounds) break;   // 达上限：整批弃置
-            List<String[]> failsNow = new ArrayList<String[]>();
-            for (String[] c : group) if (!passed.contains(c)) failsNow.add(c);   // 同引用子集
-            String why;
-            if (!allContain) {
-                why = rejectWhy(contains, failsNow, containGate);
-            } else {
-                failsNow = group;   // 维度验收未过：父判据粒度问题，修订输入带上全簇
-                why = dimWhy;
+            String feedback = review.why + contrast;
+            List<String> keep = new ArrayList<>();
+            if (review.mean >= 0) previousMean = review.mean;
+            for (String[] child : group) {
+                if (review.failed.contains(child)) {
+                    if (contrast.isEmpty() && coveredBy.containsKey(child[0]))
+                        feedback += " · 本次丢失「" + child[0] + "」，恢复此前通过的范围：" + coveredBy.get(child[0]);
+                } else {
+                    if (review.mean >= 0) coveredBy.put(child[0], base);
+                    keep.add(child[0] + "：" + child[1]);
+                }
+            }
+            // 超长稿未经判定，不能把前一次指出的语义缺口当作已修复。
+            if (review.reason == ReductionMemory.Reason.LENGTH) feedback += lastFeedback;
+            else lastFeedback = " · 上轮仍须解决：" + feedback;
+            if (sampleDraft != null && review.reason == ReductionMemory.Reason.CONTAINMENT) {
+                base = sampleDraft;
+                feedback = "原稿包含两种子，但" + missedSample + "。上次修订「" + newAdd
+                        + "」引入了额外限制，" + feedback + "。从原稿重新修订。";
             }
             CriterionGenerator.GrowthResult fx;
             try {
-                fx = gen.reduceFix(parent, maxBranches, newName, newAdd, failsNow, namesOf(group), why,
-                        batch.subject, batchProfile);
-            } catch (IllegalStateException e) {   // 修订提示词未配置（prompt.dim.fix 缺席）：达上限处置
+                fx = gen.reduceFix(parent, maxBranches, newName, base, review.failed, keep, feedback,
+                        batch.subject, batchProfile, maxChars);
+            } catch (IllegalStateException | IOException e) {
                 traceDim(t, parent, joinNames(group), newName, null, "fix-round",
-                        "修订提示词未配置，跳过自修正: " + e.getMessage(), 0, 0, 0);
-                break;
-            } catch (IOException e) {   // 修订调用失败：达上限处置
-                traceDim(t, parent, joinNames(group), newName, null, "fix-round",
-                        "修订调用失败，跳过自修正: " + e.getMessage(), 0, 0, 0);
-                break;
+                        "修订不可用，不记录失败：" + e.getMessage(), 0, 0, 0);
+                return null;
             }
             genIn += fx.inputTokens; genOut += fx.outputTokens; genLat += fx.latencyMs;
-            if (fx.branches.isEmpty()) {   // 生成方认为判据无可修订：达上限处置
-                traceDim(t, parent, joinNames(group), newName, null, "fix-round",
-                        "生成方认为父判据无可修订", fx.inputTokens, fx.outputTokens, fx.latencyMs);
-                break;
+            String stop = null;
+            if (fx.branches.isEmpty()) stop = "生成方认为父判据无可修订";
+            else if (!newName.equals(fx.branches.get(0)[0])) stop = "修订版父名变更";
+            else if (tried.contains(fx.branches.get(0)[1].replaceAll("\\s+", ""))) stop = "判据重复，停止修订";
+            if (stop != null) {
+                batch.failure = sampleDraft != null ? ReductionMemory.Reason.SAMPLE : review.reason;
+                traceDim(t, parent, joinNames(group), newName, currentScores, "spawn-rejected",
+                        stop + " · " + feedback, genIn, genOut, genLat);
+                return null;
             }
-            String fixName = fx.branches.get(0)[0];
-            String fixAdd = fx.branches.get(0)[1];
-            boolean clash = !fixName.equals(newName);   // 修订约定保持父名不变；改名须重新查撞名
-            for (String[] s : t.tree.branchView(parentObj)) {
-                if (s[0].equals(fixName)) { clash = true; break; }
-            }
-            if (clash) {
-                traceDim(t, parent, joinNames(group), fixName, null, "fix-round",
-                        "修订版父名「" + fixName + "」撞名/变更，弃用本轮修订", fx.inputTokens, fx.outputTokens, fx.latencyMs);
-                break;
-            }
-            newName = fixName;
-            newAdd = fixAdd;
-            fixRounds++;
-            traceDim(t, parent, joinNames(group), newName, contains, "fix-round",
-                    "自修正第 " + fixRounds + "/" + maxRounds + " 轮 · 修订父判据后全簇重验 · " + why,
+            newAdd = fx.branches.get(0)[1];
+            traceDim(t, parent, joinNames(group), newName, currentScores, "fix-round",
+                    "自修正第 " + (round + 1) + "/" + limits.maxFixes + " 轮 · " + feedback,
                     fx.inputTokens, fx.outputTokens, fx.latencyMs);
         }
-        if (!ok) {
-            traceDim(t, parent, joinNames(group), newName, contains, "spawn-rejected",
-                    (fixRounds > 0 ? "自修正 " + fixRounds + " 轮后仍" : "")
-                            + (dimWhy != null ? dimWhy : rejectWhy(contains, group, containGate))
-                            + " · 整批留层", genIn, genOut, genLat);
-            continue;
-        }
-        SemQuestTree.SemNode np = t.tree.reparentUnder(parentObj, newName, newAdd, namesOf(group));
-        String pname = np.name;
-        if (spawnDim != null) t.tree.setDim(np, spawnDim);   // 维度分真打分存档（不再 −1 推导）
-        if (batch.subject != null) t.tree.setNodeSubject(np, batch.subject);   // 仓主语挂新父（隔离分簇：同仓同主语）
-        for (String[] c : group) absorbed.add(c[0]);   // 整批挂入：后续遍历/收编跳过
-        traceDim(t, parent, joinNames(group), newName, contains, "spawned",
-                "全簇过验收 " + group.size() + "/" + group.size()
-                        + (batch.subject != null ? " · 主语 " + batch.subject : "")
-                        + (spawnDim != null ? " · 维度 " + spawnDim : " · 维度未评（打分失败放行）")
-                        + (fixRounds > 0 ? " · 自修正 " + fixRounds + " 轮" : "")
-                        + " · 净腾 " + (group.size() - 1) + " 名额",
-                genIn, genOut, genLat);
-        tmp.add(new String[]{pname, newAdd});   // 新父入本次降维列表（后续批可用）
-        persistTable(t);
-        persistMatrix(t);   // 簇内相关度已随迁新层（reparentUnder 内 moveNodePairs），同步落盘
-        scoreNewBranch(t, parentObj, np);   // 抽出新父 d′ 视为新建分支：与同层剩余节点打分入阵（§7）
-        freed += group.size() - 1;   // 节点出新父进：挂 k 个净腾 k-1
-        String spawnedName = pname;
-        String spawnedAdd = newAdd;
-        // ③ 全层顺带收编（dimSweep 开且点火成功）：层内剩余合格节点一次批量 contain 兜聚类噪声，
-        // 过线全部挂入新父（宽搜全层、严进挂入）——分错簇的节点在这里被救回
-        if (spawnedName != null && sweep) {
-            List<String[]> sweepCands = new ArrayList<String[]>();
-            for (String[] n : layer) {
-                if (n[1] == null || n[1].trim().isEmpty()) continue;
-                if (tmpNames.contains(n[0]) || absorbed.contains(n[0])) continue;
-                String ns = t.tree.nodeSubjectOf(n[0]);   // 同仓收编：跨主语不收（隔离语义贯穿）
-                if (batch.subject == null ? ns != null : !batch.subject.equals(ns)) continue;
-                sweepCands.add(n);
-            }
-            if (!sweepCands.isEmpty()) {
-                Map<String, Double> sweepContains = new LinkedHashMap<String, Double>();
-                List<String[]> swept = reduceAcceptCheck(t, spawnedAdd, sweepCands, containGate, sweepContains, null);
-                if (!swept.isEmpty()) {
-                    List<String> sweptNames = new ArrayList<String>();
-                    for (String[] c : swept) sweptNames.add(c[0]);
-                    t.tree.absorbUnder(parentObj, spawnedName, sweptNames);
-                    for (String[] c : swept) absorbed.add(c[0]);
-                    persistTable(t);
-                    persistMatrix(t);   // sweep 收编后矩阵行已清，同步落盘
-                    freed += swept.size();   // 挂进已有父：每挂 1 个腾 1 名额
-                    traceDim(t, parent, joinNames(swept), spawnedName, sweepContains, "swept",
-                            "顺带收编 " + swept.size() + "/" + sweepCands.size() + " · 净腾 " + swept.size() + " 名额", 0, 0, 0);
-                }
-            }
-        }
-        }
-        return freed > 0;
     }
 
-    /** 点火批（主语隔离分簇产物）：nodes=成员节点；subject=仓级主语（null=无主语仓，抽父不挂主语）。 */
-    private static final class DimBatch {
-        final List<String[]> nodes;
+    private static final class SeedReview {
+        final Map<String, Double> scores = new LinkedHashMap<>();
+        final List<String[]> failed = new ArrayList<>();
+        double mean = -1;
+        double minimum;
+        ReductionCandidate candidate;
+        ReductionMemory.Reason reason;
+        String why;
+        boolean stop;
+    }
+
+    private static boolean verifySeeds(Table t, SemQuestTree.SemNode parent, SeedPair seed, String name,
+            String add, int samples, SeedReview review) throws IOException {
+        for (String[] member : seed.nodes) {
+            String example = t.tree.reductionCounterexample(parent, seed.bucket.get(member[0]), name, add, samples);
+            if (example == null) continue;
+            review.failed.add(member);
+            review.reason = ReductionMemory.Reason.SAMPLE;
+            review.why = "父判据漏掉种子「" + member[0] + "」的记忆：" + example;
+            return false;
+        }
+        return true;
+    }
+
+    /** 先做零调用字数检查，再验种子、全层边界和实际记忆。大层可在全扫前排除样本漏判。 */
+    private static SeedReview reviewSeed(Table t, SemQuestTree.SemNode parent, ReductionLimits limits,
+            SeedPair seed, String name, String add, int maxChars, double previousMean, boolean canFix) throws IOException {
+        SeedReview r = new SeedReview();
+        int chars = add.codePointCount(0, add.length());
+        if (chars > maxChars) {
+            r.reason = ReductionMemory.Reason.LENGTH;
+            r.why = "父判据 " + chars + " 字，超过种子预算 " + maxChars + " 字，未调用验收模型";
+            return r;
+        }
+        double gate = t.tree.dimContainGate();
+        Map<String, Double> results = t.tree.reductionAccept(add, seed.nodes);
+        List<String[]> members = acceptedMembers(seed.nodes, results, gate, r.scores);
+        r.mean = (r.scores.get(seed.first) + r.scores.get(seed.second)) / 2;
+        r.minimum = Math.min(r.scores.get(seed.first), r.scores.get(seed.second));
+        r.failed.addAll(seed.nodes);
+        r.failed.removeAll(members);
+        if (!r.failed.isEmpty()) {
+            r.reason = ReductionMemory.Reason.CONTAINMENT;
+            r.why = rejectWhy(r.scores, r.failed, gate);
+            r.stop = r.mean < previousMean - .20;
+            if (r.stop) r.why += " · 种子平均包含分下降超过 0.20，提前停止";
+            if (canFix && !r.stop) {
+                for (String[] failed : r.failed) {
+                    String example = t.tree.reductionCounterexample(parent, seed.bucket.get(failed[0]), name, add, limits.samples);
+                    if (example != null) r.why += " · 漏判「" + failed[0] + "」的记忆：" + example;
+                }
+            }
+            return r;
+        }
+        List<String[]> others = new ArrayList<>();
+        for (SemQuestTree.SemNode node : seed.bucket.values()) {
+            if (!seed.owns(node.name)) others.add(new String[]{node.name, node.add});
+        }
+        // 每份样本问父、子两题。压力档仅当抽验题数少于全扫时前置抽验，成功后不再重复。
+        boolean earlySamples = seed.bucket.size() >= limits.pressure
+                && seed.nodes.size() * limits.samples * 2 < others.size();
+        if (earlySamples && !verifySeeds(t, parent, seed, name, add, limits.samples, r)) return r;
+        List<String[]> extras = acceptedMembers(others, t.tree.reductionAccept(add, others, false), gate, r.scores);
+        extras.sort((a, b) -> Double.compare(r.scores.get(b[0]), r.scores.get(a[0])));
+        int capacity = limits.capacity(t.tree);
+        Double dim = seed.owns("dim") ? null : results.get("dim");
+        int extraCount = Math.min(extras.size(), Math.max(0, capacity - members.size()));
+        members.addAll(extras.subList(0, extraCount));
+        ReductionCandidate c = new ReductionCandidate(seed, name, add, dim, members, r.scores);
+        r.why = extras.size() == others.size() ? "所有同层判据均过线，缺少排除边界" : c.rejection(parent, limits);
+        if (r.why == null) {
+            if (!earlySamples && !verifySeeds(t, parent, seed, name, add, limits.samples, r)) return r;
+            List<String[]> verified = new ArrayList<>(seed.nodes);
+            for (String[] member : extras.subList(0, extraCount)) {
+                String example = t.tree.reductionCounterexample(parent, seed.bucket.get(member[0]), name, add, limits.samples);
+                if (example == null) {
+                    verified.add(member);
+                } else {
+                    traceDim(t, parent.name, member[0], name, r.scores, "skip", "样本未通过，排除此成员", 0, 0, 0);
+                }
+            }
+            if (verified.size() != members.size()) {
+                members = verified;
+                c = new ReductionCandidate(seed, name, add, dim, members, r.scores);
+                r.why = c.rejection(parent, limits);
+            }
+            if (r.why == null) {
+                r.candidate = c;
+                return r;
+            }
+        }
+        if (c.unprofitable) {
+            r.stop = true;   // 路由历史会改变，不保存为语义失败
+            return r;
+        }
+        r.reason = ReductionMemory.Reason.BOUNDARY;
+        others.removeAll(members);
+        if (!others.isEmpty()) {
+            String[] neighbor = Collections.max(others, Comparator.comparingDouble(n -> r.scores.get(n[0])));
+            r.why += " · 请区分邻近判据「" + neighbor[0] + "」：" + neighbor[1];
+        }
+        return r;
+    }
+
+    private static final class ReductionCandidate {
+        final SeedPair seed;
+        final String name, add;
+        final Double dim;
+        final List<String[]> members;
+        final Map<String, Double> scores;
+        final double mean, coverage, separation, quality, compression;
+        final int parentChars, memberChars;
+        boolean unprofitable;
+
+        ReductionCandidate(SeedPair seed, String name, String add, Double dim,
+                           List<String[]> members, Map<String, Double> scores) {
+            this.seed = seed;
+            this.name = name;
+            this.add = add;
+            this.dim = dim;
+            this.members = members;
+            this.scores = scores;
+            parentChars = add.codePointCount(0, add.length());
+            memberChars = members.stream().mapToInt(n -> n[1].codePointCount(0, n[1].length())).sum();
+            compression = 1.0 - (double) parentChars / memberChars;
+            mean = members.stream().mapToDouble(n -> scores.get(n[0])).average().orElse(0);
+            double total = scores.values().stream().mapToDouble(Double::doubleValue).sum();
+            coverage = total / scores.size();
+            int outside = scores.size() - members.size();
+            separation = outside == 0 ? 0 : mean - (total - mean * members.size()) / outside;
+            double fraction = (double) members.size() / scores.size();
+            double seedQuality = seed.score >= 0 ? seed.score / 2 : 0;
+            quality = .30 * fraction + .30 * mean + .30 * separation + .10 * seedQuality;
+        }
+
+        String rejection(SemQuestTree.SemNode parent, ReductionLimits limits) {
+            if (members.size() < 2) return "合格成员不足两个";
+            if (members.size() == scores.size() || coverage >= .90) return "覆盖过宽，缺少可排除的同层分支";
+            if (separation < limits.minSeparation) return "簇内外平均包含分差不足 " + limits.minSeparation;
+            int budget = limits.charBudget(memberChars);
+            if (parentChars > budget)
+                return "压缩率不足，当前 " + parentChars + " 字，子判据合计 " + memberChars
+                        + " 字，父判据最多 " + budget + " 字，请提炼共同上位概念";
+            unprofitable = parent.noRoutingSavings(members, add);
+            return unprofitable ? "历史查询命中率过高，预计无法节省路由开销" : null;
+        }
+
+        String metrics() {
+            return String.format(java.util.Locale.ROOT,
+                    " · 覆盖率 %.3f · 簇内均分 %.3f · 区分度 %.3f · 压缩率 %.1f%% · 综合分 %.3f",
+                    coverage, mean, separation, compression * 100, quality);
+        }
+    }
+
+    static final class SeedPair {
         final String subject;
-        DimBatch(List<String[]> nodes, String subject) { this.nodes = nodes; this.subject = subject; }
+        final Map<String, SemQuestTree.SemNode> bucket;
+        final List<String[]> nodes = new ArrayList<>();
+        final double score;
+        double rank;   // 仅选种和匹配使用。后续验收和候选父综合分仍使用原始可归纳性。
+        SeedNeighborhood.Metrics metrics;
+        final String first, second;
+        final int chars;
+        // 每组由一个工作线程评估，主线程 join 后才读失败类型。临时异常不写入失败记忆。
+        ReductionMemory.Reason failure;
+
+        boolean owns(String name) {
+            return first.equals(name) || second.equals(name);
+        }
+
+        SeedPair(Map<String, SemQuestTree.SemNode> bucket, SemQuestTree.SemNode a,
+                 SemQuestTree.SemNode b, double score) {
+            this.subject = a.subject;
+            this.first = a.name;
+            this.second = b.name;
+            this.chars = a.add.codePointCount(0, a.add.length()) + b.add.codePointCount(0, b.add.length());
+            this.bucket = bucket;
+            this.score = score;
+            this.rank = score;
+            nodes.add(new String[]{a.name, a.add});
+            nodes.add(new String[]{b.name, b.add});
+        }
     }
 
-    /**
-     * 全层分簇出点火批（降维编排第一步）：合格待收拢节点（有判据/未挂入/非已抽父）先按主语
-     * 指针隔离分仓（用户拍板：主语优先占比大——不同主语的分支不共处一簇不共抽一父，各自抽出的
-     * 新父挂对应主语），每仓独立走原有双路径——相关度矩阵就绪（dimMatrix 开 + prompt.dim.pair
-     * 模板就位 + 本层矩阵非空）走 DESIGN-dim-matrix-cluster §5 argmax 落座分簇（matrixClusters，
-     * 资格线限仓内对），否则纯维度现状逻辑；仓内矩阵 0 批只退化该仓。无主语节点刨除有主语者
-     * 单独成仓同规则分簇，分不出落单不点火（1 个 1 组=不分）。分簇结果全量记 act.reduce
-     * （groups=各点火批成员名单+仓主语标记）。返回点火批列表（每批 ≤ batchSize 且 ≥ 2；落单
-     * 节点不进任何批——只有 ≥2 的簇才点火走自修正式父生成，落单者留层等 sweep/后续轮次）。
-     */
-    private static List<DimBatch> dimBatches(Table t, SemQuestTree.SemNode parentObj, String parent, List<String[]> layer,
-                                             Set<String> tmpNames, Set<String> absorbed, int batchSize) {
-        Map<String, List<String[]>> subjRanked = new LinkedHashMap<String, List<String[]>>();
-        Map<String, List<String[]>> subjUnranked = new LinkedHashMap<String, List<String[]>>();
-        List<String[]> freeRanked = new ArrayList<String[]>();
-        List<String[]> freeUnranked = new ArrayList<String[]>();
-        for (String[] n : layer) {
-            if (n[1] == null || n[1].trim().isEmpty()) continue;   // 无判据节点不可评
-            if (tmpNames.contains(n[0]) || absorbed.contains(n[0])) continue;
-            String s = t.tree.nodeSubjectOf(n[0]);   // 主语指针=仓键（null=无主语仓）
-            if (t.tree.dimOf(n[0]) > 0) {
-                if (s == null) freeRanked.add(n);
-                else {
-                    List<String[]> b = subjRanked.get(s);
-                    if (b == null) subjRanked.put(s, b = new ArrayList<String[]>());
-                    b.add(n);
-                }
+    /** 候选已按排序分降序排列。优先保留首对，随后依次取不重叠的组合。 */
+    static final class SeedBatch {
+        final List<SeedPair> selected = new ArrayList<>();
+        final SeedPair next;
+        final double gap;
+        final boolean solo;
+
+        SeedBatch(List<SeedPair> sorted, ReductionLimits limits, boolean matrix) {
+            if (!matrix) {
+                selected.addAll(DimensionMatching.select(sorted, limits.parallel));
             } else {
-                if (s == null) freeUnranked.add(n);
-                else {
-                    List<String[]> b = subjUnranked.get(s);
-                    if (b == null) subjUnranked.put(s, b = new ArrayList<String[]>());
-                    b.add(n);
+                Set<String> used = new HashSet<>();
+                for (SeedPair pair : sorted) {
+                    if (used.contains(pair.first) || used.contains(pair.second)) continue;
+                    selected.add(pair);
+                    used.add(pair.first);
+                    used.add(pair.second);
+                    if (selected.size() == limits.parallel) break;
+                }
+            }
+            // 只比较可以同时抽父的前两对，和首对共享节点的候选不能充当第二名。
+            next = matrix && selected.size() > 1 ? selected.get(1) : null;
+            gap = next == null ? 0 : selected.get(0).rank - next.rank;
+            solo = next != null && limits.soloGap > 0 && gap + 1e-9 >= limits.soloGap;
+            if (solo) selected.subList(1, selected.size()).clear();
+        }
+    }
+
+    /** 无矩阵时保留维度近邻回退，优先多配对，同数量时最小化总维度差。 */
+    private static final class DimensionMatching {
+        private final List<SeedPair> edges = new ArrayList<>();
+        private final Set<String> used = new HashSet<>();
+        private final List<SeedPair> chosen = new ArrayList<>();
+        private List<SeedPair> best = Collections.emptyList();
+        private double bestWeight = -1;
+        private final double weightOffset;
+
+        private DimensionMatching(int limit) {
+            // 维度差在 0~5 内，增加一对的收益应大于所有维度差之和。
+            weightOffset = 5 * limit + 1;
+        }
+
+        static List<SeedPair> select(List<SeedPair> sorted, int limit) {
+            DimensionMatching search = new DimensionMatching(limit);
+            // 其余 k-1 对最多占 2k-2 个端点。同一端点已有 2k-1 条更优边时，必有可替换边。
+            int degreeLimit = 2 * limit - 1;
+            Map<String, Integer> degrees = new LinkedHashMap<>();
+            for (SeedPair edge : sorted) {
+                if (degrees.getOrDefault(edge.first, 0) >= degreeLimit
+                        || degrees.getOrDefault(edge.second, 0) >= degreeLimit) continue;
+                search.edges.add(edge);
+                degrees.merge(edge.first, 1, Integer::sum);
+                degrees.merge(edge.second, 1, Integer::sum);
+                // 同理，2k-2 个端点最多挡住 (2k-2) * degreeLimit 条保留边。
+                if (search.edges.size() > (degreeLimit - 1) * degreeLimit) break;
+            }
+            search.visit(0, limit, 0);
+            return search.best;
+        }
+
+        private double weight(SeedPair pair) {
+            // 关闭矩阵时沿用维度近邻选种，优先多配对，同数量时最小化总维度差。
+            return weightOffset + pair.rank;
+        }
+
+        private boolean available(SeedPair edge) {
+            return !used.contains(edge.first) && !used.contains(edge.second);
+        }
+
+        private void visit(int start, int slots, double total) {
+            if (total > bestWeight || (total == bestWeight && chosen.size() > best.size())) {
+                bestWeight = total;
+                best = new ArrayList<>(chosen);
+            }
+            if (slots == 0) return;
+            for (int i = start; i < edges.size(); i++) {
+                SeedPair edge = edges.get(i);
+                if (!available(edge)) continue;
+                // 忽略剩余边彼此之间的冲突，得到从当前位置继续搜索的权重上界。
+                double upper = total;
+                int count = 0;
+                for (int j = i; j < edges.size() && count < slots; j++) {
+                    if (!available(edges.get(j))) continue;
+                    upper += weight(edges.get(j));
+                    count++;
+                }
+                if (upper < bestWeight || (upper == bestWeight && chosen.size() + count <= best.size())) return;
+                used.add(edge.first);
+                used.add(edge.second);
+                chosen.add(edge);
+                visit(i + 1, slots - 1, total + weight(edge));
+                chosen.remove(chosen.size() - 1);
+                used.remove(edge.first);
+                used.remove(edge.second);
+            }
+        }
+    }
+
+    private static final int MATRIX_BACKFILL_LIMIT = 3;
+
+    static List<SeedPair> reductionSeeds(Table t, SemQuestTree.SemNode parent, Set<String> excluded,
+            ReductionLimits limits, int width, boolean matrix, Map<String, SeedNeighborhood> neighborhoods)
+            throws IOException {
+        double threshold = limits.seedThreshold(width);
+        Map<String, Map<String, SemQuestTree.SemNode>> buckets = new LinkedHashMap<>();
+        for (SemQuestTree.SemNode node : parent.children) {
+            if (node.other || excluded.contains(node.name) || node.add == null || node.add.trim().isEmpty()) continue;
+            buckets.computeIfAbsent(node.subject, key -> new LinkedHashMap<>()).put(node.name, node);
+        }
+        List<SeedPair> pairs = new ArrayList<>();
+        int requests = 0;
+        int written = 0;
+        for (Map.Entry<String, Map<String, SemQuestTree.SemNode>> entry : buckets.entrySet()) {
+            Map<String, SemQuestTree.SemNode> bucket = entry.getValue();
+            if (bucket.size() < 3) continue;   // 至少需要一个同主语外部成员来评估区分度
+            SeedNeighborhood neighborhood = null;
+            if (matrix && (limits.neighborBonus > 0 || limits.potentialBonus > 0)) {
+                neighborhood = new SeedNeighborhood(bucket.keySet(), limits.seedGate, limits.capacity(t.tree));
+                neighborhoods.put(entry.getKey(), neighborhood);
+            }
+            List<SemQuestTree.SemNode> nodes = new ArrayList<>(bucket.values());
+            nodes.sort(Comparator.comparingDouble(n -> n.dim));
+            for (int i = 0; i + 1 < nodes.size(); i++) {
+                SemQuestTree.SemNode a = nodes.get(i);
+                if (!matrix) {
+                    SemQuestTree.SemNode b = nodes.get(i + 1);
+                    pairs.add(new SeedPair(bucket, a, b, -Math.abs(a.dim - b.dim)));
+                    continue;
+                }
+                // 旧表或稀疏矩阵按需补分，每次层满仅补有限行，避免全层重算。
+                if (requests < MATRIX_BACKFILL_LIMIT) {
+                    List<String[]> missing = new ArrayList<>();
+                    int cap = t.tree.dimMatrixMaxPairs();
+                    for (int j = i + 1; j < nodes.size(); j++) {
+                        SemQuestTree.SemNode b = nodes.get(j);
+                        if (t.tree.pairOf(parent, a.name, b.name) == null)
+                            missing.add(new String[]{b.name, b.add});
+                        if (cap > 0 && missing.size() >= cap) break;
+                    }
+                    if (!missing.isEmpty()) {
+                        requests++;
+                        written += t.tree.scoreMatrixPairs(parent, a, missing);
+                    }
+                }
+                for (int j = i + 1; j < nodes.size(); j++) {
+                    SemQuestTree.SemNode b = nodes.get(j);
+                    Double score = t.tree.pairOf(parent, a.name, b.name);
+                    if (score == null || !Double.isFinite(score)) continue;
+                    if (neighborhood != null) neighborhood.observe(a.name, b.name);
+                    if (score >= threshold) pairs.add(new SeedPair(bucket, a, b, score));
                 }
             }
         }
-        boolean matrix = t.tree.dimMatrixOn() && t.tree.dimPairReady() && !t.tree.matrixOf(parentObj).isEmpty();
-        List<DimBatch> segs = new ArrayList<DimBatch>();
-        for (Map.Entry<String, List<String[]>> e : subjRanked.entrySet()) {   // 有主语仓：逐仓隔离分簇
-            List<String[]> ur = subjUnranked.get(e.getKey());
-            segs.addAll(clusterSegs(t, parentObj, parent, e.getValue(),
-                    ur == null ? new ArrayList<String[]>() : ur, e.getKey(), matrix, batchSize));
-        }
-        segs.addAll(clusterSegs(t, parentObj, parent, freeRanked, freeUnranked, null, matrix, batchSize));   // 无主语仓
-        // 分簇结果全量记事件流（结果而非过程：各点火批成员名单+仓主语标记）
-        List<Object> gs = new ArrayList<Object>();
-        for (DimBatch b : segs) {
-            List<String> names = new ArrayList<String>();
-            for (String[] n : b.nodes) names.add(n[0]);
-            LinkedHashMap<String, Object> g = new LinkedHashMap<String, Object>();
-            g.put("names", names);
-            if (b.subject != null) g.put("subject", b.subject);
-            gs.add(g);
-        }
-        int buckets = subjRanked.size() + (freeRanked.size() + freeUnranked.size() > 0 ? 1 : 0);
-        Map<String, Object> d = new LinkedHashMap<String, Object>();
-        d.put("parent", parent);
-        d.put("mode", matrix ? "dim-matrix" : "dim");
-        d.put("buckets", buckets);
-        d.put("groups", gs);
-        d.put("batches", segs.size());
-        Trace.record(t.id, "act.reduce", "主语隔离分簇 · " + buckets + " 仓 · "
-                + segs.size() + " 个点火批" + (matrix ? "（仓内矩阵×维度）" : "（仓内纯维度）"),
-                d, null, null, 0, 0, 0);
-        return segs;
+        if (written > 0) persistMatrix(t);
+        return pairs;
     }
 
-    /** 单仓分簇（主语隔离后的原有双路径）：矩阵就绪走 argmax 落座（资格线限仓内对），仓内 0 批
-     *  退化纯维度兜底；产出批携带仓主语（点火抽父后挂载用，null=无主语仓）。 */
-    private static List<DimBatch> clusterSegs(Table t, SemQuestTree.SemNode parentObj, String parent, List<String[]> ranked,
-                                              List<String[]> unranked, String subject, boolean matrix, int batchSize) {
-        List<List<String[]>> segs = new ArrayList<List<String[]>>();
-        boolean fallback = false;
-        if (matrix) {
-            List<String[]> qualified = new ArrayList<String[]>(ranked);
-            qualified.addAll(unranked);   // 矩阵打分不要求维度分：未评维度节点同样参与分簇
-            segs.addAll(matrixClusters(t, parentObj, parent, qualified, batchSize));
-            if (segs.isEmpty()) fallback = true;   // 仓内矩阵无批：该仓退化纯维度路径兜底
-        }
-        if (!matrix || fallback) segs.addAll(dimOnlySegs(t, ranked, unranked, batchSize));
-        List<DimBatch> out = new ArrayList<DimBatch>();
-        for (List<String[]> seg : segs) out.add(new DimBatch(seg, subject));
-        return out;
-    }
-
-    /** 纯维度分簇（现状逻辑）：升序 θ 断裂切簇 + 贪心切批 + 单元素修整 + 未评凑批。 */
-    private static List<List<String[]>> dimOnlySegs(Table t, List<String[]> ranked,
-                                                    List<String[]> unranked, int batchSize) {
-        List<List<String[]>> segs = new ArrayList<List<String[]>>();
-        if (ranked.size() >= 2) {
-            Collections.sort(ranked, new Comparator<String[]>() {   // 升序：从抽象到具体
-                public int compare(String[] a, String[] b) {
-                    return Double.compare(t.tree.dimOf(a[0]), t.tree.dimOf(b[0]));
-                }
-            });
-            segs.addAll(cutSegs(t, ranked, batchSize));
-        } else if (ranked.size() == 1) {
-            segs.add(new ArrayList<String[]>(ranked));   // 单个有分节点：进修整流程（并入邻段/丢弃）
-        }
-        tidyByDim(t, segs, batchSize);   // 修整：单元素段并入维度最近邻段，失败丢弃（节点留层）
-        // 未评维度节点按层序凑批追加（≥2 才成批，不足者留层）
-        for (int s = 0; s + 1 < unranked.size(); s += batchSize) {
-            segs.add(new ArrayList<String[]>(unranked.subList(s, Math.min(unranked.size(), s + batchSize))));
-        }
-        return segs;
-    }
-
-    /**
-     * 矩阵分簇（DESIGN-dim-matrix-cluster §5 argmax 落座版；唯一门槛=相对资格线，无绝对基线；
-     * 主语隔离后只收单仓节点——资格线与 argmax 均限仓内对，跨仓不互选不共批）：
-     * ① 资格线=仓内已打分对分数的截尾均值（两端各去 10%，稳健均值不被边界元素拉偏）；
-     * ② 每节点取唯一最强伙伴 p(u)=argmax（平局按名字典序），首选分值过资格线才参与落座；
-     * ③ 按首选分值降序落座：互为最强→建批；首选已入批且有空位→加入；否则落单——绝不看次选
-     * （不硬分）。不变量：批内每个成员的首选必在本批。落单者留层不点火（等 sweep 收编/
-     * 下轮重算首选，粒度孤点不硬塞）；全层 0 批时由 dimBatches 退化纯维度路径兜底。
-     */
-    private static List<List<String[]>> matrixClusters(Table t, SemQuestTree.SemNode parentObj, String parent, List<String[]> nodes,
-                                                       int batchSize) {
-        Map<String, Double> mat = t.tree.matrixOf(parentObj);
-        // ① 资格线（限分簇节点集合内——主语隔离后=仓内对，跨仓对不参与本仓资格线）；
-        // 仓内无已评对直接 0 批（该仓退化由调用方处理）
-        Set<String> inSeg = new LinkedHashSet<String>();
-        for (String[] node : nodes) inSeg.add(node[0]);
-        List<Double> segVals = new ArrayList<Double>();
-        for (Map.Entry<String, Double> e : mat.entrySet()) {
-            int ix = e.getKey().indexOf('\u0001');
-            if (ix < 0) continue;
-            if (inSeg.contains(e.getKey().substring(0, ix)) && inSeg.contains(e.getKey().substring(ix + 1))) segVals.add(e.getValue());
-        }
-        if (segVals.isEmpty()) return new ArrayList<List<String[]>>();
-        double trim = SemQuestTree.trimMean(segVals);
-        // ② 每节点唯一最强伙伴：argmax（平局按名字典序），无已评对或首选不过资格线者不参与
-        Map<String, String[]> byName = new LinkedHashMap<String, String[]>();
-        for (String[] node : nodes) byName.put(node[0], node);
-        Map<String, String> best = new LinkedHashMap<String, String>();
-        Map<String, Double> bestScore = new LinkedHashMap<String, Double>();
-        for (String u : byName.keySet()) {
-            String bp = null;
-            double bs = Double.NEGATIVE_INFINITY;
-            for (String v : byName.keySet()) {
-                if (v.equals(u)) continue;
-                Double s = mat.get(SemQuestTree.pairKey(u, v));
-                if (s == null) continue;
-                if (bp == null || s > bs || (s == bs && v.compareTo(bp) < 0)) { bp = v; bs = s; }
-            }
-            if (bp != null && bs >= trim) { best.put(u, bp); bestScore.put(u, bs); }
-        }
-        // ③ 首选分值降序落座：互为最强建批 / 加入首选所在批（有空位）/ 否则落单——绝不看次选
-        List<String> order = new ArrayList<String>(best.keySet());
-        Collections.sort(order, new Comparator<String>() {
-            public int compare(String a, String b) {
-                int c = Double.compare(bestScore.get(b), bestScore.get(a));
-                return c != 0 ? c : a.compareTo(b);
-            }
-        });
-        List<List<String[]>> batches = new ArrayList<List<String[]>>();
-        Map<String, Integer> where = new LinkedHashMap<String, Integer>();
-        for (String u : order) {
-            if (where.containsKey(u)) continue;
-            String p = best.get(u);
-            Integer bi = where.get(p);
-            if (bi != null) {   // 首选已入批：有空位才加入，批满即落单（绝不退而求其次）
-                if (batches.get(bi).size() < batchSize) {
-                    batches.get(bi).add(byName.get(u));
-                    where.put(u, bi);
-                }
-            } else if (u.equals(best.get(p))) {   // 互为最强：新建批
-                List<String[]> b = new ArrayList<String[]>();
-                b.add(byName.get(u));
-                b.add(byName.get(p));
-                batches.add(b);
-                where.put(u, batches.size() - 1);
-                where.put(p, batches.size() - 1);
-            }
-            // 其余落单：留层不点火，等 sweep 收编/下轮重算首选（粒度孤点不硬塞）
-        }
-        return batches;
-    }
-
-    /**
-     * 段内切点火批（纯维度路径 dimOnlySegs 用）：输入已按维度升序的节点段，θ=mean+1σ 相对
-     * 阈值断裂切簇（只依赖相对序与相对 gap——维度分跨请求漂移同向作用于整段，规避绝对门槛不可比；
-     * 切过头或无断裂时全并一簇退化按序均分），贪心最大 gap 切批（反复在最大段内部相邻维度差最大处
-     * 下刀，直到全段 ≤ batchSize，批内同质度最大）。
-     */
-    private static List<List<String[]>> cutSegs(Table t, List<String[]> rankedAsc, int batchSize) {
-        int m = rankedAsc.size();
-        double[] gaps = new double[m - 1];
-        double sum = 0;
-        for (int i = 0; i < m - 1; i++) {
-            gaps[i] = t.tree.dimOf(rankedAsc.get(i + 1)[0]) - t.tree.dimOf(rankedAsc.get(i)[0]);
-            sum += gaps[i];
-        }
-        double mean = sum / (m - 1);
-        double sq = 0;
-        for (double g : gaps) sq += (g - mean) * (g - mean);
-        double theta = mean + Math.sqrt(sq / (m - 1));   // θ = mean + 1σ（相对统计量）
-        // 断裂切簇：gap > θ 处下刀
-        List<List<String[]>> clusters = new ArrayList<List<String[]>>();
-        int cut = 0;
-        for (int i = 0; i < m - 1; i++) {
-            if (gaps[i] > theta) {
-                clusters.add(new ArrayList<String[]>(rankedAsc.subList(cut, i + 1)));
-                cut = i + 1;
+    /** 先过滤原分和历史失败，再建邻域。排序同分时优先原分较高的组合。 */
+    static void rankSeeds(List<SeedPair> pairs, Map<String, SeedNeighborhood> neighborhoods, ReductionLimits limits) {
+        if (!neighborhoods.isEmpty()) {
+            for (SeedPair pair : pairs)
+                neighborhoods.get(pair.subject).qualify(pair.first, pair.second, pair.score);
+            for (SeedPair pair : pairs) {
+                pair.metrics = neighborhoods.get(pair.subject).metrics(pair.first, pair.second);
+                pair.rank = pair.score + pair.metrics.bonus(limits.neighborBonus, limits.potentialBonus);
             }
         }
-        clusters.add(new ArrayList<String[]>(rankedAsc.subList(cut, m)));
-        if (clusters.size() <= 1 || clusters.size() > m / 2) {   // 无断裂或切过头：全并一簇退化按序均分
-            clusters = new ArrayList<List<String[]>>();
-            clusters.add(rankedAsc);
-        }
-        // 贪心最大 gap 切点火批：反复在最大段内部相邻维度差最大处下刀，直到全段 ≤ batchSize
-        List<List<String[]>> segs = new ArrayList<List<String[]>>();
-        for (List<String[]> c : clusters) segs.add(new ArrayList<String[]>(c));
-        boolean changed = true;
-        while (changed) {
-            changed = false;
-            int bigIdx = -1, bigSize = 0;
-            for (int i = 0; i < segs.size(); i++) {
-                if (segs.get(i).size() > batchSize && segs.get(i).size() > bigSize) { bigIdx = i; bigSize = segs.get(i).size(); }
-            }
-            if (bigIdx < 0) break;
-            List<String[]> seg = segs.remove(bigIdx);
-            int at = 1;
-            double bestGap = -1;
-            for (int j = 1; j < seg.size(); j++) {
-                double g = t.tree.dimOf(seg.get(j)[0]) - t.tree.dimOf(seg.get(j - 1)[0]);
-                if (g > bestGap) { bestGap = g; at = j; }
-            }
-            segs.add(bigIdx, new ArrayList<String[]>(seg.subList(0, at)));
-            segs.add(bigIdx + 1, new ArrayList<String[]>(seg.subList(at, seg.size())));
-            changed = true;
-        }
-        return segs;
-    }
-
-    /** 单元素段并入维度最近的邻段（合并后 ≤ batchSize 才并），失败丢弃（节点留层，粒度孤点不点火）。 */
-    private static void tidyByDim(Table t, List<List<String[]>> segs, int batchSize) {
-        for (int i = segs.size() - 1; i >= 0; i--) {
-            if (segs.get(i).size() != 1) continue;
-            String[] solo = segs.get(i).get(0);
-            double d = t.tree.dimOf(solo[0]);
-            int tgt = -1;
-            double bestDist = Double.MAX_VALUE;
-            for (int j = 0; j < segs.size(); j++) {
-                if (j == i || segs.get(j).size() + 1 > batchSize) continue;
-                List<String[]> cand = segs.get(j);
-                double mid = t.tree.dimOf(cand.get(cand.size() / 2)[0]);
-                if (Math.abs(mid - d) < bestDist) { bestDist = Math.abs(mid - d); tgt = j; }
-            }
-            if (tgt >= 0) {
-                segs.get(tgt).add(solo);
-                segs.remove(i);
-            } else {
-                segs.remove(i);   // 并不进去：粒度孤点不点火，留层等收编/后续轮次
-            }
-        }
+        pairs.sort(Comparator.comparingDouble((SeedPair p) -> p.rank).reversed()
+                .thenComparing((a, b) -> Double.compare(b.score, a.score)));
     }
 
     /** 组内名字串接（trace 展示用）：如「情感偏好/生理特征/职业身份」。 */
@@ -3132,7 +3527,7 @@ public final class SemQuestServer {
     /** contain 验收拒绝原因（trace 展示+修订 why 用）：只列未过线子分支的 P 值——已过线者混入会误导修订
      *  （如 trace-000029 实测 0.967 < 0.85 的假矛盾）。 */
     private static String rejectWhy(Map<String, Double> contains, List<String[]> children, double gate) {
-        StringBuilder sb = new StringBuilder("包含验收未过");
+        StringBuilder sb = new StringBuilder("种子验收未过");
         for (String[] c : children) {
             Double p = contains.get(c[0]);
             if (p != null && p >= gate) continue;   // 已过线成员不进未过清单
@@ -3141,24 +3536,16 @@ public final class SemQuestServer {
         return sb.toString();
     }
 
-    /** 降维 contain 验收（noul 判定，与 add 判定同写法同标准）：父判据做 state，每个子一道父⊇子包含题，
-     *  P(yes) ≥ gate 者进过线名单（分流单子过线即挂；抽父按批验收过线者挂入新父）。contains 回带每子
-     *  包含分（trace 展示用）；dims 回带同请求随批维度题期望分（key=dim，用户拍板：dim 不单独发题；
-     *  传 null 丢弃）；验收题缺席时返回空名单。 */
-    private static List<String[]> reduceAcceptCheck(Table t, String parentAdd, List<String[]> children,
-                                                    double containGate, Map<String, Double> contains,
-                                                    Map<String, Double> dims)
-            throws IOException {
-        List<String[]> passed = new ArrayList<String[]>();
-        Map<String, Double> acc = t.tree.reductionAccept(parentAdd, children);
-        if (acc.isEmpty()) return passed;
-        if (dims != null && acc.containsKey("dim")) dims.put("dim", acc.get("dim"));
-        for (String[] c : children) {
-            contains.put(c[0], acc.get(c[0]));
-            Double p = acc.get(c[0]);
-            if (p != null && p >= containGate) passed.add(c);
+    private static List<String[]> acceptedMembers(List<String[]> children, Map<String, Double> results,
+                                                   double gate, Map<String, Double> scores) throws IOException {
+        List<String[]> accepted = new ArrayList<>();
+        for (String[] child : children) {
+            Double score = results.get(child[0]);
+            if (score == null || !Double.isFinite(score)) throw new IOException("缺少包含分：" + child[0]);
+            scores.put(child[0], score);
+            if (score >= gate) accepted.add(child);
         }
-        return passed;
+        return accepted;
     }
 
     /** 降维编排 trace（act.reduce）：节点/验收分/结果一览，viz 徽标 🌀。 */
@@ -3176,13 +3563,17 @@ public final class SemQuestServer {
         if ("no-template".equals(result)) msg = "降维中止 · " + why;
         else if ("routed".equals(result)) msg = "分流通过 · 「" + nodeName + "」并入已有父「" + otherName + "」";
         else if ("route-rejected".equals(result)) msg = "分流验收未过 · 「" + nodeName + "」→「" + otherName + "」：" + (why == null ? "" : why);
+        else if ("deferred".equals(result)) msg = why;
+        else if ("candidate".equals(result)) msg = "候选父「" + otherName + "」· " + why;
         else if ("spawned".equals(result)) msg = "抽父通过 · 「" + nodeName + "」挂入新父「" + otherName + "」：" + (why == null ? "" : why);
         else if ("swept".equals(result)) msg = "顺带收编 · 「" + nodeName + "」并入已有父「" + otherName + "」：" + (why == null ? "" : why);
         else if ("spawn-rejected".equals(result)) msg = "抽父验收未过 · 「" + nodeName + "」：" + (why == null ? "" : why);
         else if ("fix-round".equals(result)) msg = "判据自修正 · 「" + nodeName + "」：" + (why == null ? "" : why);
         else if ("skip".equals(result)) msg = "跳过 · 「" + nodeName + "」：" + (why == null ? "" : why);
         else msg = "降维事件 · " + result;
-        Trace.record(t.id, "act.reduce", msg, d, null, null, inTok, outTok, latMs);
+        // llm.gen 已逐次计入会话，动作摘要仅展示关联生成量。
+        if (inTok + outTok > 0) d.put("generationTokens", inTok + outTok);
+        Trace.record(t.id, "act.reduce", msg, d, null, null, 0, 0, latMs);
     }
 
     /**
@@ -3266,15 +3657,12 @@ public final class SemQuestServer {
         return add == null ? "" : add.trim();
     }
 
-    /** 高分落选信号采集：断路层最后一步判定 probs 里 P ∈ [nearMiss.gate, addGate) 的分支 → 「名字（P=x）：属性解释」行。 */
-    private static List<String> collectNearMisses(Table t, SemQuestTree.AddReport rep,
-                                                  String parent, Config cfg) {
+    /** 高分落选信号采集：按节点对象取断路层首次路由判定 probs 里 P ∈ [nearMiss.gate, addGate) 的分支 → 「名字（P=x）：属性解释」行。 */
+    static List<String> collectNearMisses(Table t, SemQuestTree.AddReport rep,
+                                          SemQuestTree.SemNode parent, Config cfg) {
         double gateLo = cfg.getDouble("growth.nearMiss.gate", 0.3);
         double gateHi = t.tree.addGate();
-        SemQuestTree.Step last = null;
-        for (SemQuestTree.Step s : rep.steps) {
-            if (parent.equals(s.node)) last = s;
-        }
+        SemQuestTree.Step last = rep.routingStep(parent);
         List<String[]> siblings = t.tree.branchView(parent);
         List<String> out = new ArrayList<String>();
         if (last == null || siblings == null) return out;
@@ -3289,11 +3677,13 @@ public final class SemQuestServer {
             if (out.size() >= cap) break;
             double p = e.getValue();
             if (!(p >= gateLo && p < gateHi)) continue;
-            String crit = "";
-            for (String[] s : siblings) {
-                if (s[0].equals(e.getKey())) { crit = s[1]; break; }
+            for (String[] sibling : siblings) {
+                if (!sibling[0].equals(e.getKey())) continue;
+                String name = CriterionGenerator.OpenRouterGenerator.shortText(sibling[0],16);
+                String criterion = CriterionGenerator.OpenRouterGenerator.shortText(sibling[1],48);
+                out.add(name + "（P=" + String.format(java.util.Locale.ROOT,"%.2f",p) + "）：" + criterion);
+                break;
             }
-            out.add(e.getKey() + "（P=" + String.format("%.2f", p) + "）：" + crit);
         }
         return out;
     }
@@ -3362,11 +3752,14 @@ public final class SemQuestServer {
     /** doc 过滤组配置读取并应用到树（代码默认关；另须 prompt.docfilter.criterion 模板就位才实际过滤）。返回是否发生变化。 */
     private static boolean applyDocFilter(Config cfg, SemQuestTree tree) {
         boolean on = "true".equalsIgnoreCase(cfg.get("docFilter", "false"));
+        boolean changed = tree.setQuestFallback("true".equalsIgnoreCase(cfg.get("quest.fallback", "false")),
+                cfg.getInt("quest.fallbackLimit", 10));
+        changed |= tree.setNearMargin(cfg.getDouble("quest.nearMargin", 0));
         return tree.setDocFilter(on,
                 cfg.getInt("docFilter.batch", 20),
                 cfg.getDouble("docFilterGate", 0.6),
                 cfg.getInt("docFilter.maxLen", 200),
-                cfg.getInt("docFilter.maxDocs", 100));
+                cfg.getInt("docFilter.maxDocs", 100)) || changed;
     }
 
     /** 类目意图截断组配置读取并应用到树（代码默认关；另须 prompt.quest.catscope 模板就位才实际生效）。返回是否发生变化。 */
@@ -3405,6 +3798,7 @@ public final class SemQuestServer {
                 cfg.getDouble("subject.simGate", 0.85),
                 cfg.getInt("subject.maxDocs", 64));
         tree.setQuestSubjectGate(cfg.getDouble("quest.subjectGate", 0.6));   // quest 主语探测独立门控（宽语义「可能有关系」）
+        tree.setQuestRepeatSubjectProfile("true".equalsIgnoreCase(cfg.get("quest.repeatSubjectProfile", "false")));
     }
 
     /** 树级运行时配置统一重铺（检索缓存容量/双门控/choice 门/docFilter/catScope/dimReduce/dimMatrix/主语组）：
@@ -3412,7 +3806,14 @@ public final class SemQuestServer {
      *  schema/docs/subjects/subjectMatrix/edits/matrix 不含这些运行时配置，漏铺则 docFilter/catScope/门控等机制静默失效
      *  （trace-000029 教训：回退后 quest 丢 doc 过滤与类目收编，无 __cat 双题）。表级 PUT 单独改过的
      *  gate 会被回退重置为全局基线（快照不含表级覆盖，可接受）。 */
-    private static void applyTreeRuntime(Config cfg, SemQuestTree tree) {
+    static void applyExtra(Config cfg, SemQuestTree tree) {
+        tree.configureExtra("true".equalsIgnoreCase(cfg.get("placement.extra","false"))
+                        ? cfg.get("prompt.placement.extra","prompts/placement-extra.txt") : null,
+                cfg.getDouble("placement.strong",.90),cfg.getDouble("placement.reject",.65));
+    }
+
+    static void applyTreeRuntime(Config cfg, SemQuestTree tree) {
+        applyExtra(cfg,tree);
         tree.setQuestCacheCap(Math.max(0, cfg.getInt("questCacheSize", 256)));
         if (!tree.choiceMode()) {
             tree.setAddGate(cfg.getDouble("addGate", cfg.getDouble("noulGate", 0.5)));
@@ -3676,23 +4077,27 @@ public final class SemQuestServer {
      */
     private static void pushRollbackSnapshot(Table t, long seq) {
         synchronized (t) {
+            appendRollbackSnapshot(t,seq);
+            try {
+                persistRollbackSnaps(t);
+            } catch (IOException e) {
+                System.out.println("[回退快照] 表「" + t.name + "」落盘失败: " + e.getMessage());
+            }
+        }
+    }
+
+    private static void appendRollbackSnapshot(Table t,long seq) {
             LinkedHashMap<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("schema", t.tree.schemaMap());
             m.put("docs", t.tree.docsSnapshot());
             m.put("grown", t.grown);
             m.put("edits", t.edits);
             m.put("matrix", t.tree.matrixJson());   // 矩阵随快照：回退=完整回到上一状态，相关度不丢
+            t.failedSeeds.writeTo(m);
             m.put("subjects", t.tree.subjectsSnapshot());   // 主语表随快照（§8.3）：回退完整恢复
             m.put("subjectMatrix", t.tree.subjectMatrixJson());   // 主语相关度矩阵随快照（§8.3）
             t.rollbackSnaps.addLast(new RollbackSnap(seq, Json.write(m)));
             while (t.rollbackSnaps.size() > ROLLBACK_SNAP_CAP) t.rollbackSnaps.pollFirst();
-            try {
-                persistRollbackSnaps(t);
-            } catch (IOException e) {
-                // 落盘失败不回滚压栈：快照仍在内存栈里，本次会话照常可退，只是重启后丢失
-                System.out.println("[回退快照] 表「" + t.name + "」落盘失败: " + e.getMessage());
-            }
-        }
     }
 
     /**
@@ -3709,7 +4114,7 @@ public final class SemQuestServer {
         }
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("snaps", arr);
-        Files.write(Paths.get(t.file.toString() + ".snaps"), Json.write(out).getBytes(UTF8));
+        writeTextFile(Paths.get(t.file.toString() + ".snaps"), Json.write(out));
     }
 
     /** 启动回灌快照栈：文件缺失/坏损均静默跳过（快照丢了只是不能回退，不影响表可用）。 */
@@ -3869,6 +4274,7 @@ public final class SemQuestServer {
                 st.finishedAt = System.currentTimeMillis();
                 return;
             }
+            Map<String, List<String[]>> dimTmp = new LinkedHashMap<>();
             int rounds = 0, movedAll = 0, rolled = 0;
             String stop = null;
             while (rounds < maxRounds) {
@@ -3879,8 +4285,13 @@ public final class SemQuestServer {
                 SemQuestTree.ExtendPlan plan;
                 synchronized (t) {
                     plan = t.tree.planExtend(nodeObj, sampleN);
-                    int maxBranches = cfg.getInt("growth.maxBranches", 20);
-                    if (plan.siblings.size() >= maxBranches) {
+                    ReductionLimits limits = new ReductionLimits(cfg);
+                    int maxBranches = limits.target;
+                    if (t.tree.dimReduceOn() && plan.siblings.size() >= limits.start
+                            && plan.totalDocs >= (manual ? 2 : 1)) {
+                        optimizeLayer(t, nodeObj, node, limits, gen, dimTmp);
+                        plan = t.tree.planExtend(nodeObj, sampleN);
+                    } else if (!t.tree.dimReduceOn() && plan.siblings.size() >= maxBranches) {
                         stop = "该层分支已满（growth.maxBranches=" + maxBranches + "）";
                         break;
                     }
@@ -3956,6 +4367,7 @@ public final class SemQuestServer {
                 synchronized (t) {
                     try {
                         bObj = t.tree.addNode(nodeObj, b[0], b[1]);
+                        t.tree.parkForExtension(nodeObj);
                     } catch (IllegalArgumentException e) {
                         rolled++;
                         stop = "新分支撞名: " + b[0];
@@ -4028,6 +4440,7 @@ public final class SemQuestServer {
                         t.grown.remove(rec);
                         rolled++;
                     } else {
+                        t.review.changed(t.tree,bObj);
                         t.tree.bustQuestCache();   // 落位变了，查询缓存作废
                     }
                     persistTable(t);
@@ -4140,10 +4553,110 @@ public final class SemQuestServer {
         }
     }
 
+    private static String reviewTemplate(Config cfg) {
+        String key = "prompt.placement.review";
+        return PromptLoader.read(key,cfg.get(key,"prompts/placement-review.txt"));
+    }
+
+    private static String reviewPolicy(DecisionBackend backend, String strict) {
+        return backend.name()+"\n"+backend.model()+"\n"+strict;
+    }
+
+    static Map<String,Object> placement(Table t, Config cfg, DecisionBackend backend,
+            Map<String,Object> req, long seq) throws IOException {
+        if ("running".equals(t.extend.phase)) throw new IllegalStateException("延伸进行中，请稍后再复核");
+        t.review.bind(t.tree);
+        Object action=req.get("action");
+        String strict=reviewTemplate(cfg), policy=reviewPolicy(backend,strict);
+        List<String> ids=new ArrayList<>();
+        if (req.containsKey("ids")) {
+            if (!(req.get("ids") instanceof List)) throw new IllegalArgumentException("ids 必须为数组");
+            for (Object id : (List<?>)req.get("ids")) {
+                if (!(id instanceof String) || t.tree.docOf((String)id)==null)
+                    throw new IllegalArgumentException("无效文档 ID");
+                ids.add((String)id);
+            }
+        }
+        if ("apply".equals(action)) {
+            PlacementReview.Plan plan=t.review.pending;
+            if (plan==null) throw new IllegalStateException("建议已失效，请重新复核");
+            List<PlacementReview.Change> changes=plan.select(t.tree,policy,text(req,"plan"),ids);
+            ArrayDeque<RollbackSnap> previous=new ArrayDeque<>(t.rollbackSnaps);
+            try {
+                appendRollbackSnapshot(t,seq);
+                persistRollbackSnaps(t);  // 复核提交要求回退点已落盘
+                applyChanges(t,changes);
+            } catch (IOException | RuntimeException e) {
+                t.rollbackSnaps.clear();
+                t.rollbackSnaps.addAll(previous);
+                persistRollbackSnaps(t);
+                throw e;
+            }
+            Map<String,Object> result=new LinkedHashMap<>();
+            result.put("applied",changes.size());
+            result.put("seq",seq);
+            Trace.record(t.id,"act.placement","已纠正落位 · "+changes.size()+" 条",result,null,null,0,0,0);
+            return result;
+        }
+        if (!"preview".equals(action)) throw new IllegalArgumentException("action 仅支持 preview / apply");
+        int limit=Math.max(1,Math.min(20,cfg.getInt("placement.limit",3)));
+        int budget=Math.max(1,Math.min(100000,cfg.getInt("placement.budget",12000)));
+        if (req.get("limit") instanceof Number) limit=Math.min(limit,Math.max(1,((Number)req.get("limit")).intValue()));
+        if (req.get("budget") instanceof Number) budget=Math.min(budget,Math.max(1,((Number)req.get("budget")).intValue()));
+        PlacementReview.Plan plan=t.review.preview(t.tree,policy,strict,ids,limit,budget);
+        Map<String,Object> result=plan.report();
+        Trace.record(t.id,"act.placement","落位复核 · "+plan.rows.size()+" 条 · 建议 "+plan.changes.size()+" 条",
+                result,null,null,0,0,0);
+        return result;
+    }
+
+    private static void applyChanges(Table t,List<PlacementReview.Change> changes) throws IOException {
+        t.review.pending=null;
+        t.tree.bustQuestCache();
+        for (PlacementReview.Change c : changes) c.move(false);
+        try {
+            persistTable(t);
+        } catch (IOException | RuntimeException e) {
+            for (PlacementReview.Change c : changes) c.move(true);
+            throw e;
+        }
+    }
+
+    // 复用所在写入会话的回退点，自动模式只迁移兜底，弱挂删除和补挂均须显式选择。
+    static void autoPlacement(Table t,Config cfg,DecisionBackend backend,
+                              List<Map<String,Object>> written,Map<String,Object> out) {
+        if (written.isEmpty() || t.tree.choiceMode() || !"true".equalsIgnoreCase(cfg.get("placement.auto","false"))) return;
+        t.review.bind(t.tree);
+        t.review.writes+=written.size();
+        if ("running".equals(t.extend.phase) || !t.review.due(Math.max(1,cfg.getInt("placement.interval",20)))) return;
+        try {
+            t.review.writes=0;
+            Map<String,Object> req=new LinkedHashMap<>();
+            req.put("action","preview");
+            req.put("limit",1);
+            Map<String,Object> result=placement(t,cfg,backend,req,-1L);
+            out.put("placement",result);
+            PlacementReview.Plan plan=t.review.pending;
+            for (PlacementReview.Change c : plan.changes.values()) {
+                if (c.before.size()!=1 || !"兜底迁移".equals(c.kind)) continue;
+                List<PlacementReview.Change> selected=plan.select(t.tree,reviewPolicy(backend,reviewTemplate(cfg)),
+                        plan.id,Collections.singletonList(c.doc.id));
+                applyChanges(t,selected);
+                for (Map<String,Object> item : written)
+                    if (c.doc.id.equals(item.get("id"))) item.put("leaves",c.row.get("after"));
+                result.put("applied",1);
+                Trace.record(t.id,"act.placement","自动迁移兜底 · "+c.doc.id,c.row,null,null,0,0,0);
+            }
+        } catch (IOException | RuntimeException e) {
+            out.put("placementError","复核未完成，保留本次写入");
+            Trace.record(t.id,"act.placement","复核未完成 · 保留本次写入",null,null,null,0,0,0);
+        }
+    }
+
     /**
      * POST /api/t/&lt;id&gt;/rollback {seq} → 回退到该变更会话开始前的全表状态（仅栈顶快照可回退）：
      * 零模型恢复 schema+docs+grown+edits，落盘后标记该 trace 会话「已回退」（viz 徽章+按钮消失）。
-     * 快照栈是内存态，重启清空——重启后无可回退点；延伸 running 中拒绝（防写冲突）。
+     * 快照栈随表落盘，重启后恢复；延伸 running 中拒绝（防写冲突）。
      */
     private static final class RollbackHandler extends BaseHandler {
         private final Config cfg;
@@ -4216,6 +4729,8 @@ public final class SemQuestServer {
                     fresh.setPrompts(t.tree.prompts());   // 同步注入判定提示词：否则后续 add/quest 第一行 promptsOrThrow 抛 IllegalStateException（非 IOException）断连
                     applyTreeRuntime(cfg, fresh);   // 运行时配置重铺：快照不含 docFilter/catScope/门控/缓存容量/降维组，漏铺则这些机制静默失效（trace-000029 实测回退后 quest 丢 doc 过滤与类目收编）
                     t.tree = fresh;
+                    t.review.bind(fresh);
+                    t.failedSeeds.restore(m);
                     t.grown.clear();
                     t.grown.addAll(grown);
                     t.edits.clear();
@@ -4301,6 +4816,7 @@ public final class SemQuestServer {
                 // ④ 延迟提交（§8.4）：doc.subjects / 主语表 docIds + 画像窗口与纵向水位检查
                 commitSubjectAssign(t, id, rep, subj, out, cfg, backend, gstate);
                 maybeExtendOnWatermark(t, rep, cfg, backend, gstate);   // 水位触发：落位叶堆积超限 → 后台延伸（不阻塞本请求）
+                autoPlacement(t,cfg,backend,Collections.singletonList(out),out);
                 out.put("stats", t.tree.statsLine());   // stats 后置：含生长重判与生成器的 token
                 persistTable(t);
                 json(ex, 200, Json.write(out));
@@ -4360,7 +4876,7 @@ public final class SemQuestServer {
                         + docs.size() + " 条——请分批导入") + "}");
                 return;
             }
-            List<Object> results = new ArrayList<Object>();
+            List<Map<String,Object>> results = new ArrayList<>();
             List<Object> failed = new ArrayList<Object>();
             int added = 0;
             Map<String, List<String[]>> dimTmp = new LinkedHashMap<String, List<String[]>>();   // 本批次顺序分流降维的父列表（按层分桶，请求级共享）
@@ -4397,8 +4913,9 @@ public final class SemQuestServer {
                     failed.add(batchFail(i, id, "落位失败: " + e.getMessage()));
                 }
             }
-            persistTable(t);   // 批次结束统一落盘一次（含失败项之前的成功落位）
             LinkedHashMap<String, Object> out = new LinkedHashMap<String, Object>(t.tree.metaMap());
+            autoPlacement(t,cfg,backend,results,out);
+            persistTable(t);   // 批次结束统一落盘一次（含失败项之前的成功落位）
             out.put("total", docs.size());
             out.put("added", added);
             out.put("failed", failed);
@@ -4880,7 +5397,7 @@ public final class SemQuestServer {
     }
 
     /** quest 响应组装：命中叶 + 排序文档（补正文）+ doc 过滤摘要 + 判定轨迹 + 统计行。 */
-    private static Map<String, Object> questMap(SemQuestTree tree, SemQuestTree.QuestReport rep) {
+    static Map<String, Object> questMap(SemQuestTree tree, SemQuestTree.QuestReport rep) {
         Map<String, String> contents = new LinkedHashMap<String, String>();
         for (Object o : tree.docsSnapshot()) {
             if (o instanceof Map) {
@@ -4911,11 +5428,22 @@ public final class SemQuestServer {
         df.put("calls", rep.docFilterCalls);           // 过滤判定批次数
         df.put("confirmRequired", rep.confirmRequired); // true=总量超上限且未确认：ranked 为未过滤全量，带 confirm=true 重发执行
         out.put("docFilter", df);
+        if (rep.nearReason != null) {
+            df.put("nearReason", rep.nearReason);
+            df.put("nearScore", rep.nearScore);
+            df.put("nearTotal", rep.nearTotal);
+            df.put("nearKept", rep.nearKept);
+        }
+        if (rep.fallbackReason != null) {
+            df.put("fallbackReason", rep.fallbackReason);
+            df.put("fallbackTotal", rep.fallbackTotal);
+            df.put("fallbackKept", rep.fallbackKept);
+        }
         if (rep.catScopeNode != null) {
             out.put("catScope", rep.catScopeNode);       // 类目意图命中节点（null=未命中，正常下行）
             out.put("catScopeDocs", rep.catScopeDocs);   // 命中节点子树全量 doc 数（未过滤直接全量返回）
         }
-        out.put("steps", questStepsJson(tree, rep.steps, contents));
+        out.put("steps", questStepsJson(tree, rep.steps, contents, rep));
         out.put("stats", tree.statsLine());
         return out;
     }
@@ -4924,7 +5452,7 @@ public final class SemQuestServer {
      *  （content=doc 原文、p=判定 P(相关)、kept=是否过 docFilterGate 采纳线——viz 点击展开逐条查看，
      *  含被滤掉的 doc：ranked 只露过门内容，被判掉的只在轨迹详情可见）。 */
     private static List<Object> questStepsJson(SemQuestTree tree, List<SemQuestTree.Step> steps,
-                                               Map<String, String> contents) {
+                                               Map<String, String> contents, SemQuestTree.QuestReport rep) {
         double gate = tree.docFilterGate();
         List<Object> out = new ArrayList<Object>();
         for (SemQuestTree.Step s : steps) {
@@ -4938,6 +5466,9 @@ public final class SemQuestServer {
             m.put("latencyMs", s.latencyMs);
             m.put("inputTokens", s.inputTokens);
             m.put("outputTokens", s.outputTokens);
+            if (s.supplement != null) m.put("supplement", s.supplement);
+            if (s.supplement != null && s.supplement.startsWith("根兜底补检"))
+                m.put("fallbackReason", rep.fallbackReason);
             if ("DOC_FILTER".equals(s.node) && s.probs != null && !s.probs.isEmpty()) {
                 List<Object> docs = new ArrayList<Object>();
                 for (Map.Entry<String, Double> e : s.probs.entrySet()) {

@@ -157,7 +157,25 @@ public final class Trace {
     private static final ArrayDeque<Session> SESSIONS = new ArrayDeque<Session>(SESSION_CAP);
     private static volatile boolean enabled = false;
     private static long seqGen = 0;
-    private static long sessionGen = 0;
+    private static long sessionGen = lastArchiveNumber();
+
+    private static long lastArchiveNumber() {
+        if (!Files.isDirectory(DIR)) return 0;
+        long last = 0;
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(DIR, "trace-*-*.json")) {
+            for (Path file : files) {
+                String number = file.getFileName().toString().split("-", 3)[1];
+                try {
+                    last = Math.max(last, Long.parseLong(number));
+                } catch (NumberFormatException ignored) {
+                    // 非编号文件不参与会话序列。
+                }
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("无法读取现有追踪存档编号", e);
+        }
+        return last;
+    }
 
     /** 当前线程归属的动作流会话（请求入口 begin，finally end；异步任务线程同样适用）。 */
     /** 当前线程归属的会话；InheritableThreadLocal——并发下探的工作线程在构造时从发起线程链式继承会话
@@ -183,7 +201,7 @@ public final class Trace {
      * 开启一次请求的动作流会话（开关关闭时返回 null，endSession 兼容 null）。
      * 调用方在请求入口 begin、finally end；同线程内的全部 record 自动归属本会话。
      */
-    public static Session beginSession(String tableId, String action, String title) {
+    public static synchronized Session beginSession(String tableId, String action, String title) {
         if (!enabled) return null;
         Session s = new Session(++sessionGen, System.currentTimeMillis(), tableId, action, title);
         CURRENT.set(s);
@@ -237,9 +255,10 @@ public final class Trace {
                                Map<String, Object> detail, String reqBody, String respBody,
                                int inTok, int outTok, long ms) {
         if (!enabled) return null;
-        Event e = new Event(++seqGen, System.currentTimeMillis(), tableId, type, title,
-                detail, reqBody, respBody, inTok, outTok, ms);
         synchronized (Trace.class) {
+            // 并行抽父与验收共用事件流，序号和入队顺序必须一致。
+            Event e = new Event(++seqGen, System.currentTimeMillis(), tableId, type, title,
+                    detail, reqBody, respBody, inTok, outTok, ms);
             BUF.addLast(e);
             while (BUF.size() > CAP) BUF.pollFirst();
             Session cur = CURRENT.get();
@@ -248,8 +267,8 @@ public final class Trace {
                 cur.sumIn += e.inTok;   // 会话级 token 合计（viz 列表/弹层展示）
                 cur.sumOut += e.outTok;
             }
+            return e;
         }
-        return e;
     }
 
     /** 会话元数据列表（旧→新；viz 请求列表用）。 */
