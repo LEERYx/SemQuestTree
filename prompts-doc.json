@@ -4,6 +4,8 @@
     {
       "name": "记忆落位复核",
       "items": [
+        {"key": "prompt.placement.independent", "label": "多挂独立事实验收", "kind": "tree", "file": "prompts/placement-independent.txt", "doc": "判断两条路径是否各自有独立事实支持。保留 {a} 和 {b}。"},
+        {"key": "prompt.placement.overlap", "label": "重复落位复核", "kind": "tree", "file": "prompts/placement-overlap.txt", "doc": "检查同一事实是否被重复收编。是表示重复，否表示保留。保留 {anchor} 和 {candidate}。"},
         {"key": "prompt.placement.extra", "label": "首次落位多挂复核", "kind": "tree", "file": "prompts/placement-extra.txt", "doc": "检查边缘分支是否有明确事实依据。保留 {name} 和 {add}。"},
         {
           "key": "prompt.placement.review",
@@ -62,6 +64,7 @@
       "items": [
         { "key": "growth.dim.question", "label": "维度评分题", "kind": "tree", "file": "prompts/dim-question.txt",
           "doc": "判据维度打分模板，{judge} 为判据正文。横向生长时用于检查维度递进，降维时仅记录。" },
+        { "key": "prompt.dim.reduce.intent", "label": "降维共同检索意图", "kind": "tree", "file": "prompts/reduce-intent.txt", "doc": "与反向包含同批验收。是表示不同主题拼接，否表示存在共同意图。保留 {name} 和 {group}。" },
         { "key": "prompt.dim.reduce.contain", "label": "降维包含验收题", "kind": "tree", "file": "prompts/reduce-contain-prompt.txt",
           "doc": "逐项判断 {parentAdd} 是否完整覆盖 {criterion}。未通过者留在原层。" },
         { "key": "prompt.dim.pair", "label": "判据配对分档题", "kind": "tree", "file": "prompts/dim-pair-question.txt",

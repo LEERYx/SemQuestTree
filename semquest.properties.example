@@ -167,7 +167,7 @@ dimReducePressure=12
 dimReduceStep=3
 dimPressureStep=2
 dimFailureBackoff=2
-# 达到此宽度时每次生长均尝试，忽略冷却。缺省为压力水位加 4。
+# 跨入此宽度时提前检查一次，此后继续执行压力间隔和退避。缺省为压力水位加 4。
 dimReduceUrgent=16
 dimContainGate=0.8
 # 每批并行候选数（1~8），达到扩大选种水位后首批失败可追加一批
@@ -194,6 +194,7 @@ dimReduceBatch=3
 dimSweep=true
 prompt.dim.reduce=prompts/reduce-prompt.txt
 prompt.dim.reduce.contain=prompts/reduce-contain-prompt.txt
+prompt.dim.reduce.intent=prompts/reduce-intent.txt
 
 # 可归纳性矩阵：难归纳 / 边界存疑 / 易归纳，按水位门槛筛选互斥种子对。
 # 关闭或缺模板时按维度相邻选种。旧相关度缓存按需重新评分。
@@ -233,6 +234,10 @@ quest.subjectGate=0.6
 quest.repeatSubjectProfile=false
 prompt.quest.subjects=prompts/quest-subjects-prompt.txt
 
+# Zero-call compression on crossing a document-count milestone (noul only)
+compression.auto=false
+compression.interval=100
+
 # Placement review (manual by default)
 prompt.placement.review=prompts/placement-review.txt
 placement.auto=false
@@ -245,3 +250,7 @@ placement.extra=false
 placement.strong=0.90
 placement.reject=0.65
 prompt.placement.extra=prompts/placement-extra.txt
+# 同主语多条路径命中时，按原文复核是否为同一事实。与多挂复核共用每条一次的调用上限。
+placement.overlap=true
+prompt.placement.overlap=prompts/placement-overlap.txt
+prompt.placement.independent=prompts/placement-independent.txt

@@ -497,6 +497,7 @@
       <div class="q-modes" id="q-mainmodes">
         <button class="tab active" data-mode="add" data-i18n="q.modeAdd">落位 add</button>
         <button class="tab" data-mode="search" data-i18n="q.modeSearch">检索 search</button>
+        <button id="compact-btn" class="btn">层级压缩</button>
         <button id="placement-btn" class="btn">落位复核</button>
         <span class="hint-dim" id="q-hint"></span>
       </div>
@@ -988,6 +989,42 @@
     return d;
   }
 
+  document.getElementById('compact-btn').onclick = async () => {
+    const tid=state.tid, path=T0()+'/compact';
+    if (!tid) return;
+    const ov=openOverlay(`
+      <div class="dialog" style="width:min(560px,94vw);max-height:85vh;overflow:auto">
+        <h3>层级压缩</h3>
+        <div data-status>正在检查分支…</div>
+        <p class="dlg-note" data-skipped></p>
+        <div class="actions"><button class="btn" data-close>关闭</button>
+          <button class="btn" data-apply disabled>压缩这一层</button></div>
+      </div>`);
+    const status=ov.querySelector('[data-status]'),apply=ov.querySelector('[data-apply]');
+    ov.querySelector('[data-close]').onclick=()=>ov.remove();
+    try {
+      const plan=await apiSend(path,'GET'), c=plan.candidate;
+      ov.querySelector('[data-skipped]').textContent=Object.entries(plan.skipped)
+        .map(([reason,n])=>reason+' '+n).join(' · ');
+      if (!c) { status.textContent='当前没有适合压缩的层级。'; return; }
+      status.innerHTML=`<strong>${esc(c.parent)} → ${esc(c.middle)}</strong>
+        <p>移除「${esc(c.middle)}」，将「${esc(c.children.join('、'))}」上移一层。</p>
+        <p>上层分支 ${c.before} → ${c.after} · ${c.residents} 条记忆少走一层</p>
+        <div class="dlg-note">按现有落位估计可减少 ${c.savedChars} 个判据字符。保留叶节点和记忆，不调用模型。后续路由可能变化，可在事件流回退。</div>`;
+      apply.disabled=false;
+      apply.onclick=async()=>{
+        if (state.tid!==tid) return ov.remove();
+        apply.disabled=true;
+        try {
+          await apiSend(path,'POST',{version:c.version});
+          ov.remove();
+          if (state.tid===tid) await openTable(tid);
+          toast('已压缩「'+c.middle+'」');
+        } catch(e) { status.textContent=e.message; }
+      };
+    } catch(e) { status.textContent=e.message; }
+  };
+
   document.getElementById('placement-btn').onclick = async () => {
     const tid = state.tid, path = T0() + '/placement';
     if (!tid) return;
@@ -995,6 +1032,14 @@
       <div class="dialog" style="width:min(680px,94vw);max-height:85vh;overflow:auto">
         <h3>记忆落位复核</h3>
         <div class="dlg-note" data-info>正在读取配置…</div>
+        <label>检查范围
+          <select data-mode>
+            <option value="preview">常规落位复核</option>
+            <option value="cross">跨层重复检测（只读）</option>
+            <option value="multi">多挂验收</option>
+          </select>
+        </label>
+        <p class="dlg-note" data-help></p>
         <input data-ids placeholder="可填记忆 ID，用逗号分隔。留空优先复核受影响、兜底和多挂记忆">
         <div data-report></div>
         <div class="actions">
@@ -1006,15 +1051,29 @@
     const find = key => ov.querySelector('[data-' + key + ']');
     const run=find('run'), apply=find('apply'), report=find('report');
     const send = body => apiSend(path,'POST',body);
-    let plan;
+    const mode=find('mode');
+    let plan, busy=false;
+    function describe(){
+      find('ids').hidden=mode.value==='cross';
+      find('help').textContent=mode.value==='cross'
+        ? '按同名、同判据、文字相似或共同落位筛选不同父节点下的叶子，双向验证包含关系。仅供检查，不合并。'
+        : mode.value==='multi'?'比较实际路径能否独立解释原文。方向不明、不同主语或涉及兜底的路径保留。可指定记忆 ID。':'';
+      apply.hidden=mode.value==='cross';
+    }
+    mode.onchange=()=>{ describe();run.textContent='开始复核';report.innerHTML='';apply.disabled=true; };
     find('close').onclick = () => ov.remove();
     function render(p) {
       plan=p;
-      run.disabled=false;
-      run.textContent=p ? '重新或继续复核' : '开始复核';
+      busy=false;
+      mode.disabled=run.disabled=false;
+      find('ids').disabled=false;
+      if(p && p.mode) mode.value=p.mode;
+      if(p && p.mode==='multi') find('ids').value=(p.requested||[]).join(',');
+      describe();
+      run.textContent=p && p.next<p.total?'下一批':p?'重新复核':'开始复核';
       apply.disabled=!p || !p.proposed;
       if (!p) return;
-      report.innerHTML = '<p>本轮 ' + p.rows.length + ' 条 · 建议 ' + p.proposed +
+      report.innerHTML = (p.mode!=='preview'?'<p>候选 '+p.total+' 项 · 已到第 '+p.next+' 项'+(p.capped?' · 仅显示部分候选':'')+'</p>':'') + '<p>本轮 ' + p.rows.length + ' 条 · 建议 ' + p.proposed +
         ' 条 · ' + p.calls + ' 次调用 · ' + p.tokens + ' tok</p>' +
         (p.rows.length ? '' : '已完成本轮扫描。') +
         p.rows.map((r,i) => `
@@ -1029,24 +1088,26 @@
           </div>`).join('');
     }
     run.onclick = async () => {
-      const ids = find('ids').value.split(/[,，\s]+/).filter(Boolean);
+      if(busy) return;
+      const ids = mode.value==='cross'?[]:find('ids').value.split(/[,，\s]+/).filter(Boolean);
+      const action=mode.value, offset=plan && plan.mode===action && plan.next<plan.total && JSON.stringify(plan.requested||[])===JSON.stringify(ids) ? plan.next : 0;
       if (plan && plan.proposed && !await confirmDialog('新一轮会替换当前建议，继续吗？')) return;
-      run.disabled=apply.disabled=true;
+      busy=mode.disabled=run.disabled=apply.disabled=find('ids').disabled=true;
       run.textContent='复核中…';
-      try { render(await send({action:'preview',ids})); }
+      try { render(await send({action,ids,offset})); }
       catch(e) { render(plan); toast(e.message,true); }
     };
     apply.onclick = async () => {
       const ids=Array.from(report.querySelectorAll('input:checked'),el=>plan.rows[+el.value].id);
       if (!ids.length) return toast('先勾选要应用的建议',true);
       if (!await confirmDialog('修改 '+ids.length+' 条记忆的落位？未选建议将失效，可在事件流回退。')) return;
-      run.disabled=apply.disabled=true;
+      mode.disabled=run.disabled=apply.disabled=true;
       try {
         const result=await send({action:'apply',plan:plan.plan,ids});
         ov.remove();
         if (state.tid===tid) await openTable(tid);
         toast('已调整 '+result.applied+' 条记忆');
-      } catch(e) { run.disabled=false; toast(e.message,true); }
+      } catch(e) { mode.disabled=run.disabled=false; toast(e.message,true); }
     };
     try {
       const s=await apiSend(path,'GET');
@@ -1531,6 +1592,13 @@
       tag.textContent = T(state.mode === 'choice' ? 'tag.otherChoice' : 'tag.otherNoul');
       row.appendChild(tag);
     }
+    if (node.admission) {
+      const tag=document.createElement('span');
+      tag.className='tag';
+      tag.textContent=node.leaf?'收编 ≥ '+node.admissionGate:'收编暂停';
+      tag.title=node.admission;
+      row.appendChild(tag);
+    }
     if (node.subject && node.subject === node.name) {   // 主语分区节点紫 chip（挂载叶归属由层级表明，不再带标志）
       const chip = document.createElement('span');
       chip.className = 'subj-chip';
@@ -1851,6 +1919,12 @@
       }
       if (row.dataset.depth !== '0') {        // 根节点不可改不可删
         editItem();
+        if (state.mode!=='choice' && node.add && (node.leaf || node.admission)) {
+          const admission=document.createElement('div');
+          admission.textContent='收编判据';
+          admission.onclick=()=>{ closeMenu(); openAdmissionDialog(node,rowPath(row)); };
+          menuEl.appendChild(admission);
+        }
         const del = document.createElement('div');
         del.textContent = T('menu.del');
         del.style.color = '#d92d20';
@@ -1923,6 +1997,48 @@
     state.expanded = remapped;
     const w = state.wraps[newPk];
     if (w) { const r = w.querySelector('.row'); if (r) { r.dataset.name = newName; r.dataset.path = newPk; } }
+  }
+
+  function openAdmissionDialog(node, path) {
+    const tid=state.tid, endpoint=T0()+'/admission';
+    const ov=openOverlay(`<div class="dialog" style="max-width:94vw;max-height:90vh;overflow:auto">
+      <h3>收编判据 · ${esc(node.name)}</h3>
+      <label>路由判据</label>
+      <div class="dlg-note">${esc(node.add)}</div>
+      <label for="ad-rule">收编判据（留空关闭）</label>
+      <textarea id="ad-rule" rows="3" style="width:100%;resize:vertical;padding:8px;border:1px solid #d0d5dd;border-radius:6px"
+        placeholder="写明原文需要提供什么事实才能收录" ${node.leaf?'':'readonly'}>${esc(node.admission||'')}</textarea>
+      <label for="ad-gate">收编门槛</label>
+      <input id="ad-gate" type="number" min="0" max="1" step="any" value="${node.admissionGate ?? 0.85}">
+      <div class="dlg-note" style="margin-top:10px">${node.leaf ?
+        '路由命中此叶后，额外调用一次模型。低于门槛时只移除此路径。评分失败时保留原路径。保存不会重排存量记忆。' :
+        '已分化为内部节点，收编已暂停。再次成为叶节点时恢复，也可在这里关闭。'}</div>
+      <div class="actions">
+        ${node.admission?'<button class="btn" id="ad-off">关闭收编</button>':''}
+        <button class="btn" id="ad-cancel">取消</button>
+        ${node.leaf?'<button class="btn primary" id="ad-save">保存</button>':''}
+      </div></div>`);
+    const find=id=>ov.querySelector('#ad-'+id);
+    find('cancel').onclick=()=>ov.remove();
+    const update=async off=>{
+      const admission=off?'':find('rule').value.trim();
+      const gate=Number(find('gate').value);
+      if (admission && !(gate>0 && gate<=1)) return toast('收编门槛须大于 0 且不超过 1',true);
+      ov.querySelectorAll('button').forEach(b=>b.disabled=true);
+      try {
+        await apiSend(endpoint,'PUT',{path:JSON.stringify(path),nodeId:node.id,admission,admissionGate:admission?gate:null});
+        ov.remove();
+        if (tid===state.tid) {
+          await refreshNode(path);
+          toast(admission?'已保存收编判据':'已关闭收编');
+        }
+      } catch(e) {
+        toast(e.message,true);
+        ov.querySelectorAll('button').forEach(b=>b.disabled=false);
+      }
+    };
+    if (find('save')) find('save').onclick=()=>update(false);
+    if (find('off')) find('off').onclick=()=>update(true);
   }
 
   function openEditDialog(node, path) {
@@ -2683,7 +2799,7 @@
     'act.subject-pre': '主语前置', 'act.subject-node': '主语登记', 'act.subject-alias': '主语别名',
     'act.subject-assign': '主语承接', 'act.subject-edit': '主语编辑', 'act.subject-zone': '主语归位',
     'act.subject-profile': '画像生成', 'act.subject-sim': '相似度扫描',
-    'act.subject-merge': '主语融合', 'act.subject-restructure': '分区重组', 'act.fallback': '根兜底补检', 'act.catscope': '类目收编'
+    'act.compact': '层级压缩', 'act.subject-merge': '主语融合', 'act.subject-restructure': '分区重组', 'act.fallback': '根兜底补检', 'act.catscope': '类目收编'
   };
 
   function paintTraceToggle() {
@@ -3445,7 +3561,7 @@
         }
         html += '</details>';
       } else {
-        html += '<div class="q-step"><b>@' + esc(s.node) + '</b> ' + stepLine(s) +
+        html += '<div class="q-step"><b>' + (s.supplement ? esc(s.supplement)+' · ' : '') + '@' + esc(s.node) + '</b> ' + stepLine(s) +
             ' <span class="dim">[' + s.latencyMs + 'ms · in ' + s.inputTokens + ' / out ' + s.outputTokens + ']</span></div>';
       }
     }

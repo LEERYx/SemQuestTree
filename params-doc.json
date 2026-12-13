@@ -4,6 +4,9 @@
     {
       "name": "记忆落位复核",
       "items": [
+        {"key": "compression.auto", "label": "自动层级压缩", "type": "bool", "dft": "false", "hot": true, "doc": "noul 表新增记忆达到间隔时，按现有落位估算收益，最多压缩一个中间节点。不调用模型，与本次写入一起回退。"},
+        {"key": "compression.interval", "label": "层级压缩检查间隔", "type": "number", "min": 1, "step": 1, "dft": "100", "hot": true, "doc": "记忆总数跨过此间隔的整数倍时检查。一个批次只检查一次。"},
+        {"key": "placement.overlap", "label": "写入多挂验收", "type": "bool", "dft": "true", "hot": true, "doc": "对 2 至 3 条同主语路径逐对比较终点。单向覆盖至少 0.85、反向至多 0.35 且独立事实至多 0.30 方可去重。保留兜底和有独立收编判据的路径，与首次落位多挂复核共用一次追加调用。"},
         {"key": "placement.extra", "label": "首次落位多挂复核", "type": "bool", "dft": "false", "hot": true, "doc": "限 noul 写入。强匹配和边缘分支同时过门时，仅复核边缘分支。每条记忆最多追加一次，超过 3 个边缘分支跳过。"},
         {"key": "placement.strong", "label": "强匹配分数", "type": "number", "min": 0.01, "max": 1, "step": 0.01, "dft": "0.90", "hot": true, "doc": "首轮达到此分数的路径直接保留。需高于落位门控。"},
         {"key": "placement.reject", "label": "复核排除线", "type": "number", "min": 0.01, "max": 1, "step": 0.01, "dft": "0.65", "hot": true, "doc": "复核分数同时低于此值和落位门控才排除。须低于强匹配分数。"},
@@ -137,7 +140,7 @@
           "doc": "达到该节点数后，首批全部失败时可追加一批，首对明显领先而单独尝试时除外。不得低于开始尝试降维的节点数。缺省时为目标的两倍。" },
         {"key": "dimReduceStep", "label": "常规新增间隔", "type": "int", "min": 1, "max": 32, "step": 1, "dft": "3", "hot": true, "doc": "首次达到触发线后，按本层新增直子数决定下次尝试。"},
         {"key": "dimPressureStep", "label": "压力新增间隔", "type": "int", "min": 1, "max": 32, "step": 1, "dft": "2", "hot": true, "doc": "达到扩大选种水位后使用的新增直子间隔。"},
-        {"key": "dimReduceUrgent", "label": "每次尝试水位", "type": "int", "min": 2, "max": 1600, "step": 1, "dft": "16", "hot": true, "doc": "达到该宽度时每次生长前尝试，忽略冷却和退避。有效值不低于扩大选种水位，缺省为压力水位加 4。"},
+        {"key": "dimReduceUrgent", "label": "紧急检查水位", "type": "int", "min": 2, "max": 1600, "step": 1, "dft": "16", "hot": true, "doc": "从下方达到该宽度时提前检查一次，之后沿用压力新增间隔和失败退避。有效值不低于扩大选种水位，缺省为压力水位加 4。"},
         {"key": "dimFailureBackoff", "label": "失败额外间隔上限", "type": "int", "min": 0, "max": 32, "step": 1, "dft": "2", "hot": true, "doc": "从连续第二次未收编起，每次多等一个新节点，成功清零。设为 0 禁用退避。"},
         { "key": "dimContainGate", "label": "包含验收阈值", "type": "number", "min": 0, "max": 1, "step": 0.05, "dft": "0.8", "hot": true,
           "doc": "成员的包含概率达到此值才可收编，至少两项过线后继续评估区分度。" },

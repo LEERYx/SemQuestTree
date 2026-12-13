@@ -426,6 +426,26 @@ public final class SemQuestTree {
 
     // ── 结构 ────────────────────────────────────────────────────────
 
+    /** Optional, leaf-only second decision. The original add rule remains the routing rule. */
+    static final class Admission {
+        final String criterion;
+        final double gate;
+
+        Admission(String criterion, double gate) {
+            if (criterion==null || criterion.trim().isEmpty())
+                throw new IllegalArgumentException("收编判据不能为空");
+            if (!(gate>0 && gate<=1))
+                throw new IllegalArgumentException("收编门槛须大于 0 且不超过 1");
+            this.criterion=criterion.trim();
+            this.gate=gate;
+        }
+
+        void writeTo(Map<String,Object> out) {
+            out.put("admission",criterion);
+            out.put("admissionGate",gate);
+        }
+    }
+
     /** 树节点：children 为空即叶（叶挂 Doc 指针）；internal 懒挂一个兜底叶。 */
     public static final class SemNode {
         public String name;           // 非 final：右键「修改节点」可改名（连带兜底叶）
@@ -443,6 +463,8 @@ public final class SemQuestTree {
         public String subject;
         public final List<SemNode> children;
         public final List<Doc> docs = new ArrayList<Doc>();   // 仅叶使用
+        Admission admission;
+        boolean checksAdmission() { return admission!=null && isLeaf() && !other && add!=null; }
         SemNode existingOther() { return otherLeaf; }
         private SemNode otherLeaf;                            // 仅内部节点懒创建
 
@@ -552,6 +574,8 @@ public final class SemQuestTree {
     public static final class AddReport {
         private boolean extraAttempted;
         Step extraStep;
+        private final List<SemNode> admissionFallbacks = new ArrayList<>();
+        boolean rejectedFallback(SemNode n) { return admissionFallbacks.contains(n); }
         private final Map<SemNode,Step> routing = new java.util.IdentityHashMap<>();
 
         Step routingStep(SemNode node) { return routing.get(node); }
@@ -786,6 +810,12 @@ public final class SemQuestTree {
             }
         }
         SemNode node = new SemNode(name, add, false, children, ruleAdd, ruleSearch);
+        String admission = optText(m,"admission");
+        if (admission!=null) {
+            Object gate=m.get("admissionGate");
+            if (gate!=null && !(gate instanceof Number)) throw new IllegalArgumentException("收编门槛必须为数字");
+            node.admission=new Admission(admission,gate==null ? .85 : ((Number)gate).doubleValue());
+        }
         node.dim = dim;
         node.subject = subject;
         String nid = optText(m, "id");
@@ -822,7 +852,9 @@ public final class SemQuestTree {
         AddReport rep = new AddReport(docId);
         if (choiceMode) {
             descendAddChoice(root, content, rep, ruleAdd);
-        } else if (subjectOn && zoned()) {
+        } else if (subjectOn && (zoned() || (root.children.isEmpty() && root.docs.isEmpty()))) {
+            // Establish the partition before the first fallback can grow a root criterion.
+            repairMixedRoot();
             if (subj == null) subj = assignSubjects(content);
             if (subj != null) rep.steps.addAll(subj.steps);
             boolean placed = false;
@@ -836,6 +868,7 @@ public final class SemQuestTree {
         } else {
             descendAdd(root, content, rep, ruleAdd);
         }
+        if (!choiceMode) checkCrossBranch(content,rep);
         // 全部路径判定成功后再替换旧落位。后续分支请求失败时，不留下幽灵文档或丢掉旧版本。
         Doc prev = docIndex.get(docId);
         if (prev != null) sweepDoc(root, prev);
@@ -901,12 +934,14 @@ public final class SemQuestTree {
                             String content, String rule, AddReport report) {
         if (extraPath == null || report.extraAttempted || passing.size() < 2 || addGate >= extraStrong) return;
         List<SemNode> marginal = new ArrayList<>();
+        boolean strong=false;
         for (SemNode n : passing) {
             double score = first.get(n.name);
+            if (score >= extraStrong) strong=true;
             if (!(score >= 0 && score <= 1)) return;
-            if (score < extraStrong) marginal.add(n);
+            if (score < extraStrong && !n.checksAdmission()) marginal.add(n);
         }
-        if (marginal.isEmpty() || marginal.size() == passing.size() || marginal.size() > 3) return;
+        if (!strong || marginal.isEmpty() || marginal.size() > 3) return;
         report.extraAttempted = true;
         Prompts ps = promptsOrThrow();
         try {
@@ -935,6 +970,108 @@ public final class SemQuestTree {
         } catch (IOException | IllegalStateException e) {
             Trace.record(traceTag,"act.placement","多挂复核不可用，保留原路径",
                     Collections.singletonMap("docId",report.docId),null,null,0,0,0);
+        }
+    }
+
+    private String intentTemplate;
+    void configureIntent(String template) { intentTemplate=template; }
+    private String overlapPath, independentPath;
+
+    void configureOverlap(String path,String independence) {
+        overlapPath=path;
+        independentPath=independence;
+    }
+
+    String routeLabel(SemNode leaf) {
+        List<SemNode> path=new ArrayList<>();
+        if (!findObjPath(root,leaf,path)) throw new IllegalStateException("落位路径已失效");
+        List<String> names=new ArrayList<>();
+        for (SemNode n : path) if (n!=root) names.add(n.other?"兜底":n.name);
+        return String.join(" → ",names);
+    }
+
+    Map<String,Double> placementQuestions(String task,String text,LinkedHashMap<String,NoulSpec> qs,
+                                          List<Step> steps) throws IOException {
+        NoulReply reply=ask(task,"落位路径",text,null,qs,steps);
+        for (String key : qs.keySet()) {
+            Double v=reply.probs.get(key);
+            if (v==null || !(v>=0 && v<=1)) throw new IOException("缺少有效复核分数 "+key);
+        }
+        return reply.probs;
+    }
+
+    private void checkCrossBranch(String content,AddReport rep) {
+        if (overlapPath==null || rep.extraAttempted || rep.leafNodes.size()<2) return;
+        rep.extraAttempted=true;
+        int before=rep.steps.size();
+        try {
+            MultiPlacement review=MultiPlacement.check(this,rep.leafNodes,content,
+                    PromptLoader.read("prompt.placement.overlap",overlapPath),
+                    PromptLoader.read("prompt.placement.independent",independentPath),rep.steps);
+            List<String> removed=new ArrayList<>();
+            for (int i=rep.leafNodes.size()-1;i>=0;i--) {
+                if (review.rejected.contains(rep.leafNodes.get(i))) {
+                    removed.add(routeLabel(rep.leafNodes.remove(i)));
+                    rep.leaves.remove(i);
+                }
+            }
+            String title="多挂事实验收 · "+review.kind+(removed.isEmpty()?"":" · "+String.join("、",removed));
+            Map<String,Object> detail=new LinkedHashMap<>();
+            detail.put("docId",rep.docId);
+            detail.put("evidence",review.evidence);
+            detail.put("removed",removed);
+            if (rep.steps.size()>before) {
+                rep.extraStep=rep.steps.get(before);
+                rep.extraStep.supplement=title;
+            }
+            Trace.record(traceTag,"act.placement",title,detail,null,null,0,0,0);
+        } catch (IOException | IllegalStateException e) {
+            Trace.record(traceTag,"act.placement","多挂事实验收不可用，保留原路径",
+                    Collections.singletonMap("docId",rep.docId),null,null,0,0,0);
+        }
+    }
+
+    // Keep each question isolated: batching it with siblings can change their scores.
+    double admissionScore(SemNode parent, SemNode leaf, String content, List<Step> steps) throws IOException {
+        return admissionScore(parent,leaf,content,effectiveRuleOf(parent),steps);
+    }
+
+    private double admissionScore(SemNode parent, SemNode leaf, String content, String rule, List<Step> steps) throws IOException {
+        Prompts ps=promptsOrThrow();
+        String criterion=leaf.admission.criterion;
+        String yes=ps.addCriterion(withSubject(leaf.subject,criterion),leaf.name);
+        LinkedHashMap<String,NoulSpec> qs=new LinkedHashMap<>();
+        qs.put(leaf.name,new NoulSpec(null,yes,criterion,ps.noulNoHan,ps.noulNoLatin));
+        NoulReply reply=ask("收编复核",parent.name,content,rule,qs,steps);
+        Double score=reply.probs.get(leaf.name);
+        if (score==null || !(score>=0 && score<=1)) throw new IOException("收编评分无效");
+        return score;
+    }
+
+    private void checkAdmission(SemNode parent,List<SemNode> passing,String content,String rule,AddReport rep) {
+        for (java.util.Iterator<SemNode> it=passing.iterator(); it.hasNext();) {
+            SemNode leaf=it.next();
+            if (!leaf.checksAdmission()) continue;
+            Map<String,Object> detail=new LinkedHashMap<>();
+            detail.put("docId",rep.docId);
+            detail.put("nodeId",leaf.id);
+            detail.put("gate",leaf.admission.gate);
+            detail.put("criterion",leaf.admission.criterion);
+            int count=rep.steps.size();
+            String result;
+            try {
+                double score=admissionScore(parent,leaf,content,rule,rep.steps);
+                detail.put("score",score);
+                boolean accept=score>=leaf.admission.gate;
+                if (!accept) it.remove();
+                result=accept ? "通过" : "未通过";
+            } catch (IOException e) {
+                // A failed optional check is not negative evidence.
+                result="评分不可用，保留路由";
+            }
+            String title="收编复核 · "+leaf.name+" · "+result;
+            if (rep.steps.size()>count) rep.steps.get(count).supplement=title;
+            Trace.record(traceTag,"act.admission",title,detail,null,null,0,0,0);
         }
     }
 
@@ -968,8 +1105,11 @@ public final class SemQuestTree {
             Double p = r.probs.get(c.name);
             if (p != null && p >= addGate) passing.add(c);
         }
+        boolean routed=!passing.isEmpty();
+        checkAdmission(node,passing,content,effRule,rep);
         if (passing.isEmpty()) {
-            SemNode other = otherLeaf(node);   // 兜底：本层无真实判据过门 → 落「都不相关」叶
+            SemNode other = otherLeaf(node);
+            if (routed) rep.admissionFallbacks.add(other);
             rep.leaves.add(other.name);
             rep.leafNodes.add(other);
             return;
@@ -1407,6 +1547,27 @@ public final class SemQuestTree {
         return changed;
     }
 
+    // The eligibility check guarantees that neither the removed branch nor its
+    // fallback owns documents. Keep the actual child objects and their stable IDs.
+    void liftChildren(SemNode parent,SemNode middle,int index) {
+        String from=layerKey(middle), to=layerKey(parent);
+        removeNodePairs(parent,middle.name);
+        Map<String,Double> old=dimMatrix.remove(from);
+        for (SemNode c : middle.children) removeNodePairs(parent,c.name);
+        if (old!=null && !from.equals(to)) {
+            for (int i=0;i<middle.children.size();i++) {
+                for (int j=0;j<i;j++) {
+                    String key=pairKey(middle.children.get(i).name,middle.children.get(j).name);
+                    Double score=old.get(key);
+                    if (score!=null) dimMatrix.computeIfAbsent(to,k->new LinkedHashMap<>()).put(key,score);
+                }
+            }
+        }
+        parent.children.remove(index);
+        parent.children.addAll(index,middle.children);
+        bustQuestCache();
+    }
+
     /** 本层直子按名取（降维/吸收的组员定位）：同名合法后全树按名查找有歧义，限定本层 children。 */
     private static SemNode childIn(SemNode parent, String name) {
         for (SemNode c : parent.children) {
@@ -1431,7 +1592,7 @@ public final class SemQuestTree {
 
     String reductionVersion() {
         return ReductionMemory.fingerprint(backend.name(), backend.model(), prompts.reduceContainTemplate,
-                prompts.noulAddCriterion, prompts.noulNoHan, prompts.noulNoLatin, dimContainGate, addGate);
+                prompts.noulAddCriterion, prompts.noulNoHan, prompts.noulNoLatin, dimContainGate, addGate, intentTemplate);
     }
 
     /** 仅记录本轮实际抽样内容的指纹，新增无关文档不会触发重试。 */
@@ -1486,6 +1647,39 @@ public final class SemQuestTree {
         NoulReply r = ask("reduce-check", parentAdd, parentAdd, null, qs, new ArrayList<Step>());
         out.putAll(r.probs);
         return out;
+    }
+
+    // Forward containment has already passed. Reverse containment means that a
+    // child covers the proposed parent too, so the new hop adds no boundary.
+    String redundantBoundary(SemNode layer,String name,String candidate,List<String[]> members) throws IOException {
+        Prompts ps=promptsOrThrow();
+        if (ps.reduceContainTemplate==null) return null;
+        LinkedHashMap<String,NoulSpec> qs=new LinkedHashMap<>();
+        for (String[] m : members) {
+            String q=ps.reduceContain(m[1],candidate);
+            qs.put("子节点 "+m[0],new NoulSpec(null,q,candidate,ps.noulNoHan,ps.noulNoLatin));
+        }
+        if (layer.add!=null) {
+            String q=ps.reduceContain(candidate,layer.add);
+            qs.put("上层 "+layer.name,new NoulSpec(null,q,layer.add,ps.noulNoHan,ps.noulNoLatin));
+        }
+        if (intentTemplate!=null) {
+            List<String> parts=new ArrayList<>();
+            for (String[] member : members) parts.add(member[0]+" "+member[1]);
+            String q=intentTemplate.replace("{name}",name).replace("{group}",String.join("；",parts));
+            qs.put("主题拼接",new NoulSpec(null,q,q,ps.noulNoHan,ps.noulNoLatin));
+        }
+        NoulReply r=ask("降维层级验收",layer.name,null,null,qs,new ArrayList<Step>());
+        for (String key : qs.keySet()) {
+            Double score=r.probs.get(key);
+            if (score==null || !(score>=0 && score<=1)) throw new IOException("层级验收缺少有效评分 "+key);
+            if ("主题拼接".equals(key)) {
+                if (score>=.85) return "缺少共同检索意图，主题拼接置信度 "+String.format(java.util.Locale.ROOT,"%.3f",score);
+            } else if (score>=Math.max(.90,dimContainGate())) {
+                return "与"+key+"范围重叠，反向包含 "+String.format(java.util.Locale.ROOT,"%.3f",score);
+            }
+        }
+        return null;
     }
 
     /** 相关度矩阵就绪（prompt.dim.pair 模板已配置）——打分钩子与矩阵分簇的前置检查。 */
@@ -2877,8 +3071,31 @@ public final class SemQuestTree {
         return false;
     }
 
+    // Only compare ancestors and descendants in this branch. A different subject can
+    // legitimately have a node with the same label.
+    boolean repeatsBranch(SemNode parent, String name, String add) {
+        List<SemNode> path=new ArrayList<>();
+        if (parent==null || !findObjPath(root,parent,path)) return false;
+        for (SemNode n : path)
+            if (n.add!=null && (n.name.equals(name) || n.add.equals(add))) return true;
+        return repeatsBelow(parent,name,add);
+    }
+
+    boolean sameZoneName(SemNode parent,String name) {
+        SemNode zone=zoneRootOf(parent);
+        return zone!=root && find(zone,name)!=null;
+    }
+
+    private static boolean repeatsBelow(SemNode n,String name,String add) {
+        for (SemNode c : n.children) {
+            if (c.add==null) continue;
+            if (c.name.equals(name) || c.add.equals(add) || repeatsBelow(c,name,add)) return true;
+        }
+        return false;
+    }
+
     /** 节点所属分区根：分区表=第一层分区节点；未分区结构=root。矩阵层键（layerKey）与分区判定用。 */
-    private SemNode zoneRootOf(SemNode n) {
+    SemNode zoneRootOf(SemNode n) {
         if (n == root || !zoned()) return root;
         List<SemNode> path = new ArrayList<SemNode>();
         if (!findObjPath(root, n, path)) return root;
@@ -3090,6 +3307,27 @@ public final class SemQuestTree {
         return n != null && isZoneNode(n);
     }
 
+    // Preserve zone IDs, their fallbacks and documents when upgrading a mixed legacy root.
+    boolean repairMixedRoot() {
+        if (!subjectOn || choiceMode || !zoned()) return false;
+        List<SemNode> loose=new ArrayList<>();
+        for (SemNode n : root.children) {
+            if (isZoneNode(n)) continue;
+            SemNode home=n.subject==null ? noSubjectZone(false) : zoneNodeOf(n.subject,false);
+            if (home!=null) for (SemNode child : home.children)
+                if (child.name.equals(n.name)) throw new IllegalStateException("分区下存在同名节点，请先重命名："+n.name);
+            loose.add(n);
+        }
+        if (loose.isEmpty()) return false;
+        for (SemNode n : loose) {
+            SemNode home=n.subject==null ? noSubjectZone(true) : zoneNodeOf(n.subject,true);
+            root.children.remove(n);
+            home.children.add(n);
+        }
+        bustQuestCache();
+        return true;
+    }
+
     /** 第一层是否已重组为分区层：存在任一分区节点即视为已重组。 */
     public boolean zoned() {
         for (SemNode c : root.children) if (isZoneNode(c)) return true;
@@ -3171,7 +3409,7 @@ public final class SemQuestTree {
     public String moveToZone(SemNode p, SemNode n, String subject) {
         if (p == null || n == null || subject == null || subject.trim().isEmpty()) return null;
         SemNode zone = zoneNodeOf(subject.trim(), true);
-        if (zone == p) return zone.name;   // parent 即目标分区：已归位
+        if (zoneRootOf(p) == zone) return p.name;   // 已在目标分区内，保留父子关系
         for (SemNode c : zone.children) if (c == n) return zone.name;   // 已在分区下
         p.children.remove(n);
         zone.children.add(n);
@@ -3228,6 +3466,7 @@ public final class SemQuestTree {
 
     /** 主语归属判定结果（只读）：编排层在判据生成事务终验后据此写 doc.subjects（延迟提交，§8.4）。 */
     public static final class SubjectAssign {
+        String evidence, literalOwner;
         public final double preProb;      // 前置题 P(谈论可命名主语)
         public final boolean hasSubject;  // 前置题过线（subjectGate）
         public final List<String> hits = new ArrayList<String>();                       // 过门主语正名
@@ -3239,6 +3478,9 @@ public final class SemQuestTree {
             this.hasSubject = hasSubject;
         }
     }
+
+    private static final java.util.regex.Pattern USER_REFERENCE=java.util.regex.Pattern.compile(
+            "(?:^|[，。！？,!?；;])\\s*用户(?=很|是|有|喜欢|讨厌|想|在|曾|会|正在|不|经常|从|怕|爱|住|最|已经|以前|今年|刚|养|希望)|(?:^|是|为|属于|作为|[，。！？,!?；;])用户的");
 
     /**
      * 主语归属判定（§4 ①②）：前置题（是否谈论可命名主语）→ 过线则对主语表每节点一道归属题（判据=画像）。
@@ -3254,8 +3496,17 @@ public final class SemQuestTree {
         // 题面已拼 doc 内容：请求级 content 传 null（state 省略 content 键，防题面/状态双份原文）
         NoulReply pr = ask("subject-pre", "SUBJECTS", null, null, pre, new ArrayList<Step>());
         Double pp = pr.probs.get("subject-pre");
-        SubjectAssign out = new SubjectAssign(
-                pp == null ? 0.0d : pp.doubleValue(), pp != null && pp.doubleValue() >= subjectGate);
+        // A literal owner can justify asking the assignment question even on a low pre-score.
+        boolean explicitUser=USER_REFERENCE.matcher(content).find();
+        boolean passed=pp!=null && pp>=subjectGate;
+        boolean known=false;
+        if (!passed && !explicitUser) {
+            for (String name : subjectIndex.keySet())
+                if (name.length()>=2 && content.contains(name)) { known=true; break; }
+        }
+        SubjectAssign out = new SubjectAssign(pp==null ? 0 : pp, passed || explicitUser || known);
+        if (explicitUser) { out.evidence="明示用户"; out.literalOwner="用户"; }
+        else if (known) out.evidence="主语正名命中，补判归属";
         if (out.hasSubject && !subjectIndex.isEmpty()) {
             LinkedHashMap<String, NoulSpec> qs = new LinkedHashMap<String, NoulSpec>();
             for (SubjectNode s : subjectIndex.values()) {
@@ -3271,6 +3522,17 @@ public final class SemQuestTree {
                 out.probs.put(name, p);
                 if (p.doubleValue() >= subjectGate) out.hits.add(name);
             }
+        }
+        if (explicitUser && out.hits.isEmpty()) {
+            SubjectNode user=subjectByAlias("用户");
+            if (user!=null) out.hits.add(user.name);
+        }
+        if (known && out.hits.isEmpty()) {
+            SubjectAssign none=new SubjectAssign(out.preProb,false);
+            none.steps.addAll(out.steps);
+            none.probs.putAll(out.probs);
+            none.evidence="正名补判未命中";
+            return none;
         }
         return out;
     }
@@ -3305,6 +3567,11 @@ public final class SemQuestTree {
      * 单层节点信息（可视化逐层展开一次取一层）：节点本身 + 直接子节点（子不带孙）。
      * name 传 null 取根。找不到返回 null。
      */
+    // Zoned writes fall back inside the selected zone. Keep legacy root documents visible.
+    private boolean showFallback(SemNode n) {
+        return n.otherLeaf!=null && !(n==root && subjectOn && !choiceMode && zoned() && n.otherLeaf.docs.isEmpty());
+    }
+
     /** 单层展开（viz 懒查子层）：同名合法后按名定位有歧义，编排层一律走路径版 nodeLevel(List)。 */
     public Map<String, Object> nodeLevel(String name) {
         return nodeLevel(name == null ? root : find(root, name));
@@ -3316,17 +3583,19 @@ public final class SemQuestTree {
         Map<String, Object> m = shallowMap(n);
         List<Object> children = new ArrayList<Object>();
         for (SemNode c : n.children) children.add(shallowMap(c));
-        if (n.otherLeaf != null) children.add(shallowMap(n.otherLeaf));
+        if (showFallback(n)) children.add(shallowMap(n.otherLeaf));
         m.put("children", children);
         return m;
     }
 
     private Map<String, Object> shallowMap(SemNode n) {
         LinkedHashMap<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("id", n.id);
         m.put("name", n.name);
         m.put("leaf", n.isLeaf());
         m.put("other", n.other);
         if (n.add != null) m.put("add", n.add);
+        if (n.admission!=null) n.admission.writeTo(m);
         if (n.dim > 0) m.put("dim", round3(n.dim));   // 展示统一三位小数
         if (n.subject != null) m.put("subject", n.subject);
         m.put("docCount", n.docs.size());
@@ -3381,6 +3650,7 @@ public final class SemQuestTree {
         // 兜底不在 children 中，但也是持久化落位目标。
         if (n.otherLeaf != null) m.put("otherId", n.otherLeaf.id);
         if (n.add != null) m.put("add", n.add);
+        if (n.admission!=null) n.admission.writeTo(m);
         if (n.dim > 0) m.put("dim", round3(n.dim));   // 展示统一三位小数
         if (n.subject != null) m.put("subject", n.subject);
         if (n.ruleAdd != null) m.put("ruleAdd", n.ruleAdd);
@@ -3415,6 +3685,7 @@ public final class SemQuestTree {
         m.put("other", n.other);
         m.put("path", path);
         if (n.add != null) m.put("add", n.add);
+        if (n.admission!=null) n.admission.writeTo(m);
         if (n.dim > 0) m.put("dim", round3(n.dim));   // 展示统一三位小数
         if (n.subject != null) {   // 主语画像随详情返回（viz 详情面板展示；树 payload 仍不携带画像正文）
             m.put("subject", n.subject);
@@ -3444,6 +3715,21 @@ public final class SemQuestTree {
             m.put("docTotal", docsUnder(n).size());
         }
         return m;
+    }
+
+    // A binary wrapper that makes nearly all existing traffic descend another
+    // internal level saves just one sibling. Count distinct memory IDs, not placements.
+    static boolean redundantLayer(SemNode a,SemNode b) {
+        if (a==null || b==null || a.isLeaf()==b.isLeaf()) return false;
+        SemNode deep=a.isLeaf()?b:a, side=a.isLeaf()?a:b;
+        Map<String,Doc> stored=new LinkedHashMap<>();
+        int bound=(int)Math.min(Integer.MAX_VALUE,Math.max(4L,4L*side.docs.size()));
+        reductionSamples(deep,bound,stored);
+        int existing=stored.size();
+        if (existing<4) return false;
+        if (existing>=bound) return true;
+        for (Doc d : side.docs) stored.putIfAbsent(d.id,d);
+        return 5L*existing>=4L*stored.size();
     }
 
     /** 子树内全部落位 Doc 去重集合（一 Doc 多叶只计一次）。 */
@@ -4543,12 +4829,13 @@ public final class SemQuestTree {
         m.put("leaf", n.isLeaf());
         m.put("other", n.other);
         if (n.add != null) m.put("add", n.add);
+        if (n.admission!=null) n.admission.writeTo(m);
         if (n.dim > 0) m.put("dim", round3(n.dim));   // 展示统一三位小数
         if (n.subject != null) m.put("subject", n.subject);
         m.put("docCount", n.docs.size());
         List<Object> children = new ArrayList<Object>();
         for (SemNode c : n.children) children.add(nodeMap(c));
-        if (n.otherLeaf != null) children.add(nodeMap(n.otherLeaf));
+        if (showFallback(n)) children.add(nodeMap(n.otherLeaf));
         if (!children.isEmpty()) m.put("children", children);
         return m;
     }

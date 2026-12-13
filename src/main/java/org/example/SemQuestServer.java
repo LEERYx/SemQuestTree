@@ -1280,6 +1280,52 @@ public final class SemQuestServer {
                 } finally {
                     Trace.endSession(ts);
                 }
+            } else if ("compact".equals(action)) {
+                if (!"GET".equals(ex.getRequestMethod()) && !"POST".equals(ex.getRequestMethod())) {
+                    ex.sendResponseHeaders(405,-1);
+                    return;
+                }
+                if (t.tree.choiceMode() || "running".equals(t.extend.phase)) {
+                    json(ex,409,Json.write(Collections.singletonMap("error","仅支持未延伸中的 noul 表")));
+                    return;
+                }
+                LayerCompression.Scan scan=LayerCompression.scan(t.tree,new ReductionLimits(cfg).target);
+                Map<String,Object> result=scan.summary();
+                if ("POST".equals(ex.getRequestMethod())) {
+                    Map<String,Object> request=Json.parseObject(readBody(ex));
+                    if (scan.best==null || !scan.best.version.equals(request.get("version"))) {
+                        json(ex,409,Json.write(Collections.singletonMap("error","压缩建议已变化，请重新预览")));
+                        return;
+                    }
+                    Trace.Session ts=Trace.beginSession(t.id,"compact","压缩冗余层级");
+                    try {
+                        long seq=ts==null ? -1L : ts.seq;
+                        compactTable(t,scan.best,seq,cfg,backend);
+                        result.put("seq",seq);
+                    } catch (IOException e) {
+                        json(ex,500,Json.write(Collections.singletonMap("error","压缩保存失败："+e.getMessage())));
+                        return;
+                    } finally {
+                        Trace.endSession(ts);
+                    }
+                }
+                json(ex,200,Json.write(result));
+            } else if ("admission".equals(action)) {
+                if (!"PUT".equalsIgnoreCase(ex.getRequestMethod())) {
+                    ex.sendResponseHeaders(405,-1);
+                    return;
+                }
+                Trace.Session ts=Trace.beginSession(t.id,"admission","编辑收编判据");
+                try {
+                    Map<String,Object> result=configureAdmission(t,Json.parseObject(readBody(ex)),ts==null?-1L:ts.seq);
+                    json(ex,200,Json.write(result));
+                } catch (IllegalArgumentException e) {
+                    json(ex,400,Json.write(Collections.singletonMap("error",e.getMessage())));
+                } catch (IllegalStateException e) {
+                    json(ex,409,Json.write(Collections.singletonMap("error",e.getMessage())));
+                } finally {
+                    Trace.endSession(ts);
+                }
             } else if ("placement".equals(action)) {
                 if ("GET".equalsIgnoreCase(ex.getRequestMethod())) {
                     t.review.bind(t.tree);
@@ -1290,7 +1336,7 @@ public final class SemQuestServer {
                     status.put("auto","true".equalsIgnoreCase(cfg.get("placement.auto","false")));
                     status.put("queued",t.review.queued());
                     if (plan!=null && plan.revision==t.tree.placementRevision()
-                            && plan.policy.equals(reviewPolicy(backend,reviewTemplate(cfg))))
+                            && plan.policy.equals(reviewPolicy(cfg,backend,reviewTemplate(cfg),plan.mode)))
                         status.put("pending",plan.report());
                     json(ex,200,Json.write(status));
                     return;
@@ -2424,6 +2470,7 @@ public final class SemQuestServer {
             for (int li : e.getValue()) {
                 String leaf = rep.leaves.get(li);
                 SemQuestTree.SemNode leafObj = li < rep.leafNodes.size() ? rep.leafNodes.get(li) : null;
+                if (rep.rejectedFallback(leafObj)) continue; // Explicit veto must not generate a replacement branch.
                 if (leaf.endsWith(SemQuestTree.OTHER_SUFFIX)) {
                     fb = leaf;
                     parent = leaf.substring(0, leaf.length() - SemQuestTree.OTHER_SUFFIX.length());
@@ -2539,10 +2586,13 @@ public final class SemQuestServer {
             SemQuestTree.GrowReport gr;
             try {
                 // b=[name, add, subject]：候选主语随 growNode 入树即落指针，验收题面即带正确主语行（同名候选不再按名取错别人指针）
+                if (injectSubject && subj.literalOwner!=null)
+                    b=new String[]{name,b[1],subj.literalOwner};
+                if (!injectSubject && t.tree.repeatsBranch(parentObj,name,b[1]))
+                    throw new IllegalArgumentException("当前路径或子树已存在同名节点或相同判据");
                 gr = t.tree.growNode(parentObj, name, b[1], b.length > 2 ? b[2] : null);
             } catch (Exception eGrow) {
-                // 入树失败可见化（原静默 continue 会伪装成「0 候选均未过验收」）；撞名检查已收缩为
-                // 同级兄弟查重（跨层/跨分区允许同名，判据区分即可），同级撞名说明生成器与本层现状脱节，跳过该分支
+                // 记录拒绝原因，便于区分重复建枝与收编失败。
                 Map<String, Object> sd = new LinkedHashMap<String, Object>();
                 sd.put("node", name);
                 sd.put("parent", parent);
@@ -2609,8 +2659,9 @@ public final class SemQuestServer {
                     Trace.record(t.id, "act.subject-node",
                             "判据节点承接主语 · " + owner + "（判据节点 " + name + "）", sd, null, null, 0, 0, 0);
                 } else if (injectSubject) {
-                    SemQuestTree.SubjectAttach sa = t.tree.attachSubject(gr.nodeRef, b[2], null);
+                    SemQuestTree.SubjectAttach sa = t.tree.attachSubject(gr.nodeRef, b.length>2 ? b[2] : null, null);
                     if (sa != null) {
+                        if (!subj.hits.contains(sa.name)) subj.hits.add(sa.name);
                         rec.put("subject", sa.name);   // 回放重建指针用（主语表由 subjects 键独立落盘）
                         Map<String, Object> sd = new LinkedHashMap<String, Object>();
                         sd.put("node", name);
@@ -2632,7 +2683,10 @@ public final class SemQuestServer {
                 String subjPtr = t.tree.nodeSubjectOf(gr.nodeRef);
                 if (subjPtr != null) {
                     String zoneName = t.tree.moveToZone(parentObj, gr.nodeRef, subjPtr);
-                    if (zoneName != null && !zoneName.equals(parent)) rec.put("parent", zoneName);
+                    if (zoneName != null && !zoneName.equals(parent)) {
+                        rec.put("parent", zoneName);
+                        rec.put("parentId",t.tree.parentNodeOf(gr.nodeRef).id);
+                    }
                 }
                 if (childDim != null) t.tree.setDim(gr.nodeRef, childDim);   // 维度分回存节点（下次作为父验收基准）
                 LinkedHashMap<String, Object> br = new LinkedHashMap<String, Object>();
@@ -2682,10 +2736,7 @@ public final class SemQuestServer {
         }   // 多组生长循环（每组一个主语的断路层）
         if (grew && !leaves.equals(rep.leaves)) out.put("leaves", leaves);   // 有收编才换响应落位
         if (!grew) return;
-        if (anySubjNewLeaf && !t.tree.zoned()) {
-            // 未分区结构首次收编挂主语：全量分区化（新枝已由收编段 moveToZone 归位，规范化器幂等收敛）；
-            // 已分区结构归位已在收编段就地完成，这里不再重复重组（省一次 bustQuestCache 全量扫描）
-            t.tree.restructureZones();
+        if (anySubjNewLeaf && t.tree.repairMixedRoot()) {
             persistTable(t);
             Trace.record(t.id, "act.subject-zone", "第一层规范化重组为主语分区", null, null, null, 0, 0, 0);
         } else if (t.tree.autoZoneIfNeeded()) {   // 未挂主语收编：仅未分区结构触发自动分区
@@ -3076,6 +3127,12 @@ public final class SemQuestServer {
         String anchorDraft = null;
         for (int round = 0; ; round++) {
             tried.add(newAdd.replaceAll("\\s+", ""));
+            if (t.tree.repeatsBranch(parentObj,newName,newAdd)) {
+                batch.failure=ReductionMemory.Reason.BOUNDARY;
+                traceDim(t,parent,joinNames(group),newName,null,"spawn-rejected",
+                        "与已有祖先或下级节点重名或判据相同",genIn,genOut,genLat);
+                return null;
+            }
             SeedReview review = reviewSeed(t, parentObj, limits, batch, newName, newAdd,
                     maxChars, previousMean, round < limits.maxFixes);
             if (review.candidate != null) {
@@ -3246,12 +3303,20 @@ public final class SemQuestServer {
                 r.why = c.rejection(parent, limits);
             }
             if (r.why == null) {
+                String duplicate=t.tree.redundantBoundary(parent,name,add,members);
+                if (duplicate!=null) {
+                    r.reason=ReductionMemory.Reason.BOUNDARY;
+                    r.why="新层未形成独立边界，"+duplicate;
+                    r.stop=true;
+                    return r;
+                }
                 r.candidate = c;
                 return r;
             }
         }
         if (c.unprofitable) {
-            r.stop = true;   // 路由历史会改变，不保存为语义失败
+            if (c.imbalanced) r.reason=ReductionMemory.Reason.IMBALANCE;
+            r.stop = true;   // 纯路由成本受近期查询影响，不记录为语义失败
             return r;
         }
         r.reason = ReductionMemory.Reason.BOUNDARY;
@@ -3271,7 +3336,7 @@ public final class SemQuestServer {
         final Map<String, Double> scores;
         final double mean, coverage, separation, quality, compression;
         final int parentChars, memberChars;
-        boolean unprofitable;
+        boolean unprofitable, imbalanced;
 
         ReductionCandidate(SeedPair seed, String name, String add, Double dim,
                            List<String[]> members, Map<String, Double> scores) {
@@ -3302,6 +3367,12 @@ public final class SemQuestServer {
             if (parentChars > budget)
                 return "压缩率不足，当前 " + parentChars + " 字，子判据合计 " + memberChars
                         + " 字，父判据最多 " + budget + " 字，请提炼共同上位概念";
+            if (members.size()==2 && SemQuestTree.redundantLayer(
+                    seed.bucket.get(members.get(0)[0]),seed.bucket.get(members.get(1)[0]))) {
+                imbalanced=true;
+                unprofitable=true;
+                return "已有子树覆盖至少八成记忆，仅减少一个同层节点，暂不加深";
+            }
             unprofitable = parent.noRoutingSavings(members, add);
             return unprofitable ? "历史查询命中率过高，预计无法节省路由开销" : null;
         }
@@ -3807,6 +3878,11 @@ public final class SemQuestServer {
      *  （trace-000029 教训：回退后 quest 丢 doc 过滤与类目收编，无 __cat 双题）。表级 PUT 单独改过的
      *  gate 会被回退重置为全局基线（快照不含表级覆盖，可接受）。 */
     static void applyExtra(Config cfg, SemQuestTree tree) {
+        tree.configureIntent(PromptLoader.readOptional("prompt.dim.reduce.intent",
+                cfg.get("prompt.dim.reduce.intent","prompts/reduce-intent.txt")));
+        tree.configureOverlap("true".equalsIgnoreCase(cfg.get("placement.overlap","true"))
+                ? cfg.get("prompt.placement.overlap","prompts/placement-overlap.txt") : null,
+                cfg.get("prompt.placement.independent","prompts/placement-independent.txt"));
         tree.configureExtra("true".equalsIgnoreCase(cfg.get("placement.extra","false"))
                         ? cfg.get("prompt.placement.extra","prompts/placement-extra.txt") : null,
                 cfg.getDouble("placement.strong",.90),cfg.getDouble("placement.reject",.65));
@@ -3850,12 +3926,13 @@ public final class SemQuestServer {
         pd.put("docId", docId);
         pd.put("preProb", assign.preProb);
         pd.put("hasSubject", assign.hasSubject);
+        if (assign.evidence!=null) pd.put("evidence",assign.evidence);
         Trace.record(t.id, "act.subject-pre",
-                assign.hasSubject ? "主语前置过线 · " + docId : "无主体泛泛陈述 · " + docId, pd, null, null, 0, 0, 0);
+                assign.evidence!=null ? assign.evidence+" · "+docId : assign.hasSubject ? "主语前置过线 · " + docId : "无主体泛泛陈述 · " + docId, pd, null, null, 0, 0, 0);
         if (assign.hasSubject) {
             Map<String, Object> ad = new LinkedHashMap<String, Object>();
             ad.put("docId", docId);
-            ad.put("hits", assign.hits);
+            ad.put("hits", new ArrayList<>(assign.hits));
             if (!assign.probs.isEmpty()) ad.put("probs", assign.probs);
             Trace.record(t.id, "act.subject-assign",
                     assign.hits.isEmpty() ? "归属判定无命中 · " + docId : "归属 → " + String.join("、", assign.hits),
@@ -3871,7 +3948,7 @@ public final class SemQuestServer {
      * subjects 名列表（无命中/前置不过线为 null）。命中后接画像增量窗口检查（§5）与相似度
      * 扫描融合（§6）。
      */
-    private static void commitSubjectAssign(Table t, String docId, SemQuestTree.AddReport rep, SemQuestTree.SubjectAssign assign,
+    private static void commitSubjectAssign(Table t, String docId, SemQuestTree.SubjectAssign assign,
                                             LinkedHashMap<String, Object> out,
                                             Config cfg, SwitchableBackend backend, GrowthState gstate) {
         if (assign == null) return;
@@ -3879,11 +3956,8 @@ public final class SemQuestServer {
         if (doc == null) return;
         doc.subjects = assign.hits.isEmpty() ? null : new ArrayList<String>(assign.hits);
         if (!assign.hits.isEmpty()) {
-            if (rep != null && rep.leafNodes != null && !rep.leafNodes.isEmpty()) {
-                for (SemQuestTree.SemNode lo : rep.leafNodes) t.tree.attachSubjectLeaf(lo, assign.hits);   // 对象版补指针：同名叶不再按名先序补错对象
-            } else {
-                t.tree.attachSubjectLeafIds(docId, assign.hits);   // 防御：报告缺失退按 doc 落位叶 id 反查叶对象
-            }
+            // Growth may have replaced a fallback. Resolve the current leaves by ID.
+            t.tree.attachSubjectLeafIds(docId, assign.hits);
             t.tree.attachSubjectDocs(docId, assign.hits);   // 主语表 docIds 挂载（§5 画像窗口 / §7 纵向水位数据源）
             subjectProfileCheck(t, cfg, backend, gstate, assign.hits);   // §5/§6 画像增量与融合
             for (String name : assign.hits) subjectExtendCheck(t, cfg, backend, gstate, name);   // §7 纵向生长水位
@@ -4084,6 +4158,62 @@ public final class SemQuestServer {
                 System.out.println("[回退快照] 表「" + t.name + "」落盘失败: " + e.getMessage());
             }
         }
+    }
+
+    private static void compactTable(Table t,LayerCompression plan,long seq,Config cfg,
+                                     DecisionBackend backend) throws IOException {
+        // Build the proposed state separately so a failed write cannot detach a live branch.
+        Map<String,Object> source=Json.parseObject(Json.write(tableJson(t)));
+        SemQuestTree tree=SemQuestTree.fromMap(t.tree.schemaMap(),backend);
+        tree.setPrompts(t.tree.prompts());
+        applyTreeRuntime(cfg,tree);
+        Table copy=new Table(t.id,t.name,t.note,t.createdAt,t.demo,tree,t.file,new ArrayList<>(),new ArrayList<>());
+        replayTableData(tree,source,copy.grown,copy.edits);
+        tree.loadMatrixJson(t.tree.matrixJson());
+        copy.failedSeeds.restore(source);
+        LayerCompression candidate=LayerCompression.scan(tree,new ReductionLimits(cfg).target).best;
+        if (candidate==null || !candidate.version.equals(plan.version))
+            throw new IOException("快照未复现相同候选");
+        candidate.apply(copy);
+        if (!t.tree.docsSnapshot().equals(tree.docsSnapshot()) || !tree.danglingLeaves().isEmpty())
+            throw new IOException("压缩后记忆落位不一致");
+        ArrayDeque<RollbackSnap> saved=new ArrayDeque<>(t.rollbackSnaps);
+        try {
+            appendRollbackSnapshot(t,seq);
+            persistRollbackSnaps(t);
+            persistMatrix(copy);
+            persistTable(copy);
+        } catch (IOException | RuntimeException e) {
+            t.rollbackSnaps.clear();
+            t.rollbackSnaps.addAll(saved);
+            persistMatrix(t);
+            persistRollbackSnaps(t);
+            throw e;
+        }
+        Map<String,Object> details=plan.summary();
+        plan.apply(t);
+        recordCompression(t,details);
+    }
+
+    private static void recordCompression(Table t,Map<String,Object> details) {
+        Trace.record(t.id,"act.compact","压缩层级 · "+details.get("parent")+" 下移除「"
+                +details.get("middle")+"」 · "+details.get("residents")+" 条记忆少走一层",
+                details,null,null,0,0,0);
+    }
+
+    // The enclosing add/addBatch owns the snapshot and table write.
+    static void autoCompact(Table t,Config cfg,int previousSize,Map<String,Object> out) throws IOException {
+        if (!"true".equalsIgnoreCase(cfg.get("compression.auto","false")) ||
+                t.tree.choiceMode() || "running".equals(t.extend.phase)) return;
+        int interval=Math.max(1,cfg.getInt("compression.interval",100));
+        if (previousSize/interval>=t.tree.docCount()/interval) return;
+        LayerCompression plan=LayerCompression.scan(t.tree,new ReductionLimits(cfg).target).best;
+        if (plan==null) return;
+        Map<String,Object> details=plan.summary();
+        plan.apply(t);
+        persistMatrix(t);
+        out.put("compression",details);
+        recordCompression(t,details);
     }
 
     private static void appendRollbackSnapshot(Table t,long seq) {
@@ -4301,6 +4431,9 @@ public final class SemQuestServer {
                         stop = "存量不足 2 条，已无可拆细的空间";
                         break;
                     }
+                } else if (plan.totalDocs==1 && plan.siblings.isEmpty()) {
+                    stop="单条记忆无法形成有效分层";
+                    break;
                 } else if (plan.totalDocs <= 0) {
                     stop = "存量已全部收编（兜底清空）";   // 水位只决定触发起点，进入后跑到收编完为止
                     break;
@@ -4328,6 +4461,12 @@ public final class SemQuestServer {
                     break;
                 }
                 String[] b = g.branches.get(0);
+                synchronized (t) {
+                    if (t.tree.repeatsBranch(nodeObj,b[0],b[1]) || t.tree.sameZoneName(nodeObj,b[0])) {
+                        stop="延伸与分区内节点重名或与当前路径判据相同";
+                        break;
+                    }
+                }
                 // 维度验收（生长同款第二测）：延伸无重判可并 → 一次决策请求两道 score 题（父/子判据各一题，
                 // 共用 state 无 rule），child > parent 由代码比较；打分失败降级放行
                 Double childDim = null;
@@ -4558,8 +4697,69 @@ public final class SemQuestServer {
         return PromptLoader.read(key,cfg.get(key,"prompts/placement-review.txt"));
     }
 
+    private static String reviewPolicy(Config cfg,DecisionBackend backend,String strict,String mode) {
+        String base=reviewPolicy(backend,strict);
+        if (!"multi".equals(mode)) return base;
+        return ReductionMemory.fingerprint(base,overlapTemplate(cfg),independentTemplate(cfg));
+    }
+
+    private static String overlapTemplate(Config cfg) {
+        return PromptLoader.read("prompt.placement.overlap",cfg.get("prompt.placement.overlap","prompts/placement-overlap.txt"));
+    }
+
+    private static String independentTemplate(Config cfg) {
+        return PromptLoader.read("prompt.placement.independent",cfg.get("prompt.placement.independent","prompts/placement-independent.txt"));
+    }
+
     private static String reviewPolicy(DecisionBackend backend, String strict) {
         return backend.name()+"\n"+backend.model()+"\n"+strict;
+    }
+
+    // Called under the table lock. An empty string explicitly disables admission.
+    static Map<String,Object> configureAdmission(Table t,Map<String,Object> req,long seq) throws IOException {
+        if ("running".equals(t.extend.phase)) throw new IllegalStateException("延伸进行中，请稍后再试");
+        List<String> path=pathOf(req);
+        if (path==null || path.isEmpty() || t.tree.choiceMode())
+            throw new IllegalArgumentException("需要普通判据节点的完整路径");
+        SemQuestTree.SemNode n=t.tree.nodeAt(path);
+        if (n==null || n.other || n.add==null)
+            throw new IllegalArgumentException("节点不存在或没有路由判据");
+        if (req.containsKey("nodeId") && !n.id.equals(req.get("nodeId")))
+            throw new IllegalStateException("节点已变化，请刷新后重试");
+        if (!(req.get("admission") instanceof String))
+            throw new IllegalArgumentException("请提供收编判据，传空字符串可关闭");
+        String criterion=((String)req.get("admission")).trim();
+        if (!criterion.isEmpty() && !n.isLeaf())
+            throw new IllegalArgumentException("只有普通叶能启用收编判据");
+        Object gate=req.get("admissionGate");
+        if (gate!=null && !(gate instanceof Number)) throw new IllegalArgumentException("门槛必须为数字");
+        SemQuestTree.Admission next=criterion.isEmpty() ? null :
+                new SemQuestTree.Admission(criterion,gate==null ? .85 : ((Number)gate).doubleValue());
+        SemQuestTree.Admission previous=n.admission;
+        Map<String,Object> out=new LinkedHashMap<>();
+        out.put("nodeId",n.id);
+        out.put("enabled",next!=null);
+        if (next!=null) next.writeTo(out);
+        if (next==previous || (next!=null && previous!=null &&
+                next.criterion.equals(previous.criterion) && next.gate==previous.gate)) return out;
+        ArrayDeque<RollbackSnap> saved=new ArrayDeque<>(t.rollbackSnaps);
+        try {
+            appendRollbackSnapshot(t,seq);
+            persistRollbackSnaps(t);
+            n.admission=next;
+            persistTable(t);
+        } catch (IOException | RuntimeException e) {
+            n.admission=previous;
+            t.rollbackSnaps.clear();
+            t.rollbackSnaps.addAll(saved);
+            persistRollbackSnaps(t);
+            throw e;
+        }
+        t.tree.bustQuestCache();
+        t.review.pending=null;
+        out.put("seq",seq);
+        Trace.record(t.id,"act.admission",(next==null?"关闭":"保存")+"收编判据 · "+n.name,out,null,null,0,0,0);
+        return out;
     }
 
     static Map<String,Object> placement(Table t, Config cfg, DecisionBackend backend,
@@ -4567,7 +4767,9 @@ public final class SemQuestServer {
         if ("running".equals(t.extend.phase)) throw new IllegalStateException("延伸进行中，请稍后再复核");
         t.review.bind(t.tree);
         Object action=req.get("action");
-        String strict=reviewTemplate(cfg), policy=reviewPolicy(backend,strict);
+        String strict=reviewTemplate(cfg);
+        String mode="apply".equals(action) && t.review.pending!=null?t.review.pending.mode:String.valueOf(action);
+        String policy=reviewPolicy(cfg,backend,strict,mode);
         List<String> ids=new ArrayList<>();
         if (req.containsKey("ids")) {
             if (!(req.get("ids") instanceof List)) throw new IllegalArgumentException("ids 必须为数组");
@@ -4598,14 +4800,20 @@ public final class SemQuestServer {
             Trace.record(t.id,"act.placement","已纠正落位 · "+changes.size()+" 条",result,null,null,0,0,0);
             return result;
         }
-        if (!"preview".equals(action)) throw new IllegalArgumentException("action 仅支持 preview / apply");
+        boolean audit="cross".equals(action) || "multi".equals(action);
+        if (!audit && !"preview".equals(action)) throw new IllegalArgumentException("未知复核操作");
         int limit=Math.max(1,Math.min(20,cfg.getInt("placement.limit",3)));
         int budget=Math.max(1,Math.min(100000,cfg.getInt("placement.budget",12000)));
         if (req.get("limit") instanceof Number) limit=Math.min(limit,Math.max(1,((Number)req.get("limit")).intValue()));
         if (req.get("budget") instanceof Number) budget=Math.min(budget,Math.max(1,((Number)req.get("budget")).intValue()));
-        PlacementReview.Plan plan=t.review.preview(t.tree,policy,strict,ids,limit,budget);
+        int offset=req.get("offset") instanceof Number?((Number)req.get("offset")).intValue():0;
+        if (offset<0 || offset>Integer.MAX_VALUE-limit) throw new IllegalArgumentException("无效起点");
+        PlacementReview.Plan plan=audit ? t.review.audit(t.tree,policy,(String)action,ids,offset,limit,budget,
+                "multi".equals(mode)?overlapTemplate(cfg):null,"multi".equals(mode)?independentTemplate(cfg):null)
+                : t.review.preview(t.tree,policy,strict,ids,limit,budget);
         Map<String,Object> result=plan.report();
-        Trace.record(t.id,"act.placement","落位复核 · "+plan.rows.size()+" 条 · 建议 "+plan.changes.size()+" 条",
+        String label="cross".equals(mode)?"跨层重复检测":"multi".equals(mode)?"多挂验收":"落位复核";
+        Trace.record(t.id,"act.placement",label+" · "+plan.rows.size()+" 条 · 建议 "+plan.changes.size()+" 条",
                 result,null,null,0,0,0);
         return result;
     }
@@ -4798,6 +5006,7 @@ public final class SemQuestServer {
                 // 判定面顺序（§4）：① 主语判定面（subject-pre → subject-assign @ SUBJECTS）→ ② 判据树语义面
                 // （add @ ROOT 起）——归属判定用入库前主语表（只读），事件随判定即时入流
                 SemQuestTree.SubjectAssign subj = subjectAssignOf(t, ((String) cv).trim(), id);
+                int previousSize=t.tree.docCount();
                 SemQuestTree.AddReport rep = t.tree.add(id, ((String) cv).trim(), subj);   // 主语判定随行（分区表分区路由）
                 LinkedHashMap<String, Object> out = new LinkedHashMap<String, Object>(t.tree.metaMap());
                 out.put("id", id);
@@ -4814,9 +5023,10 @@ public final class SemQuestServer {
                 growOnFallback(t, id, ((String) cv).trim(), rep, out, cfg, backend, gstate,
                                             new LinkedHashMap<String, List<String[]>>(), subj);
                 // ④ 延迟提交（§8.4）：doc.subjects / 主语表 docIds + 画像窗口与纵向水位检查
-                commitSubjectAssign(t, id, rep, subj, out, cfg, backend, gstate);
+                commitSubjectAssign(t, id, subj, out, cfg, backend, gstate);
                 maybeExtendOnWatermark(t, rep, cfg, backend, gstate);   // 水位触发：落位叶堆积超限 → 后台延伸（不阻塞本请求）
                 autoPlacement(t,cfg,backend,Collections.singletonList(out),out);
+                autoCompact(t,cfg,previousSize,out);
                 out.put("stats", t.tree.statsLine());   // stats 后置：含生长重判与生成器的 token
                 persistTable(t);
                 json(ex, 200, Json.write(out));
@@ -4876,6 +5086,7 @@ public final class SemQuestServer {
                         + docs.size() + " 条——请分批导入") + "}");
                 return;
             }
+            int previousSize=t.tree.docCount();
             List<Map<String,Object>> results = new ArrayList<>();
             List<Object> failed = new ArrayList<Object>();
             int added = 0;
@@ -4905,7 +5116,7 @@ public final class SemQuestServer {
                     // ③ 数据驱动生长：本条落位全为兜底叶（或空树根叶）→ 同步长新枝并收编（成功后本条 leaves 换新枝）
                     growOnFallback(t, id, ((String) cv).trim(), rep, r, cfg, backend, gstate, dimTmp, subj);
                     // ④ 延迟提交（§8.4）：doc.subjects / 主语表 docIds + 画像窗口与纵向水位检查
-                    commitSubjectAssign(t, id, rep, subj, r, cfg, backend, gstate);
+                    commitSubjectAssign(t, id, subj, r, cfg, backend, gstate);
                     maybeExtendOnWatermark(t, rep, cfg, backend, gstate);   // 水位触发：单线程池排队，本请求不等
                     results.add(r);
                     added++;
@@ -4915,6 +5126,7 @@ public final class SemQuestServer {
             }
             LinkedHashMap<String, Object> out = new LinkedHashMap<String, Object>(t.tree.metaMap());
             autoPlacement(t,cfg,backend,results,out);
+            autoCompact(t,cfg,previousSize,out);
             persistTable(t);   // 批次结束统一落盘一次（含失败项之前的成功落位）
             out.put("total", docs.size());
             out.put("added", added);
@@ -5382,6 +5594,7 @@ public final class SemQuestServer {
         List<Object> out = new ArrayList<Object>();
         for (SemQuestTree.Step s : steps) {
             LinkedHashMap<String, Object> m = new LinkedHashMap<String, Object>();
+            if (s.supplement!=null) m.put("supplement",s.supplement);
             m.put("node", s.node);
             m.put("probs", s.probs);
             if (s.choice != null) {
