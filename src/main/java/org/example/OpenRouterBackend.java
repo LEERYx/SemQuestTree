@@ -189,7 +189,7 @@ public final class OpenRouterBackend implements DecisionBackend {
             in = JevBackend.intOf(u.get("input_tokens"));
             out = JevBackend.intOf(u.get("output_tokens"));
         }
-        return new NoulReply(probs, in, out, latencyMs, 0.0);
+        return billing(new NoulReply(probs, in, out, latencyMs, reportedCost(root)), root);
     }
 
     /** P(yes) 字段兼容 noul / probability / p / score（score 题回期望分）；refusal 等无值题型返回 null。 */
@@ -230,6 +230,22 @@ public final class OpenRouterBackend implements DecisionBackend {
             in = JevBackend.intOf(u.get("input_tokens"));
             out = JevBackend.intOf(u.get("output_tokens"));
         }
-        return JevBackend.choiceReply(choice, conf, a.get("probabilities"), in, out, latencyMs, 0.0);
+        return billing(JevBackend.choiceReply(choice, conf, a.get("probabilities"), in, out, latencyMs, reportedCost(root)), root);
     }
+    private static double reportedCost(Map<String,Object> root) {
+        Object usage = root.get("usage");
+        Object cost = usage instanceof Map ? ((Map<?,?>) usage).get("cost") : null;
+        return cost instanceof Number && Double.isFinite(((Number) cost).doubleValue())
+                && ((Number) cost).doubleValue() >= 0 ? ((Number) cost).doubleValue() : 0;
+    }
+
+    private static NoulReply billing(NoulReply reply, Map<String,Object> root) {
+        Object usage = root.get("usage");
+        Object cost = usage instanceof Map ? ((Map<?,?>) usage).get("cost") : null;
+        reply.costReported = cost instanceof Number && Double.isFinite(((Number) cost).doubleValue())
+                && ((Number) cost).doubleValue() >= 0;
+        reply.requestId = root.get("id") instanceof String ? (String) root.get("id") : null;
+        return reply;
+    }
+
 }

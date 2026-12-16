@@ -1,0 +1,4 @@
+原文「{content}」
+「{aliases}」可能指{owners}。
+「{subject}」的画像：{profile}
+根据原文中对象的身份、行为或属性，这里指的是「{subject}」且写了它的事实吗？仅作背景或分不清时答否。

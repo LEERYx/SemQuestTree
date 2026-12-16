@@ -16,6 +16,8 @@ public final class NoulReply {
 
     /** 上游真实费用（USD）；后端未返回时为 0。 */
     public final double cost;
+    public boolean costReported;
+    public String requestId;
 
     /** choice 题型：上游选中的选项 key；noul 题型为 null。 */
     public final String choice;

@@ -284,7 +284,6 @@ public final class SemQuestServer {
                                 applyDimReduce(cfg, t.tree);
                                 applyDimMatrix(cfg, t.tree);
                                 applySubject(cfg, t.tree);
-                                applyExtra(cfg, t.tree);
                                 if (t.tree.autoZoneIfNeeded()) {   // 主语组热载开启后的自动分区（同载入口径）
                                     persistTable(t);
                                     System.out.println("[热载] 表「" + t.name + "」第一层自动重组为主语分区");
@@ -352,6 +351,12 @@ public final class SemQuestServer {
         } catch (IllegalStateException e) {
             System.out.println("[热载] 提示词装载失败，保留旧值: " + e.getMessage());
             return;
+        }
+        // 配置热载和控制台保存共用入口，包括按开关装载的独立模板。
+        for (Table t : tables.values()) {
+            synchronized (t) {
+                applyExtra(cfg, t.tree);
+            }
         }
         if (!np.equals(appliedPrompts[0])) {
             for (Table t : tables.values()) {
@@ -649,6 +654,7 @@ public final class SemQuestServer {
                 n++;
             }
         }
+        tree.restoreSubjectHistory(m.get("subjects"));
         return n;
     }
 
@@ -2558,9 +2564,8 @@ public final class SemQuestServer {
         td.put("nearMisses", nearMisses);
         Trace.record(t.id, "act.grow-h", "横向生长触发 @ " + parent, td, null, null, 0, 0, 0);
         CriterionGenerator.GrowthResult g;
-        // 主语口径（生成端跟随判定面）：仅「有主语但未承接」时注入 subject 规则让生成模型抽字面；
-        // 判定面判无主语或已承接都不注入（承接主语由登记段直接挂，抽取与判定两套口径不打架）
-        boolean injectSubject = subj != null && subj.hasSubject && (subj.hits == null || subj.hits.isEmpty());
+        // 已命中的分区直接继承主语，未命中时复用本次生长抽取，允许留空。
+        boolean injectSubject = subj != null && subj.hits.isEmpty() && groupSubject == null;
         try {
             g = gen.generate(parent, parentAdd, siblings, nearMisses,
                     java.util.Collections.singletonList(content),
@@ -2583,14 +2588,13 @@ public final class SemQuestServer {
         String newLeafAdd = null;
         for (String[] b : g.branches) {
             String name = b[0];
+            String literal = injectSubject && b.length > 2 ? t.tree.growthSubject(b[2], subj) : null;
             SemQuestTree.GrowReport gr;
             try {
                 // b=[name, add, subject]：候选主语随 growNode 入树即落指针，验收题面即带正确主语行（同名候选不再按名取错别人指针）
-                if (injectSubject && subj.literalOwner!=null)
-                    b=new String[]{name,b[1],subj.literalOwner};
-                if (!injectSubject && t.tree.repeatsBranch(parentObj,name,b[1]))
+                if (literal == null && t.tree.repeatsBranch(parentObj, name, b[1]))
                     throw new IllegalArgumentException("当前路径或子树已存在同名节点或相同判据");
-                gr = t.tree.growNode(parentObj, name, b[1], b.length > 2 ? b[2] : null);
+                gr = t.tree.growNode(parentObj, name, b[1], literal);
             } catch (Exception eGrow) {
                 // 记录拒绝原因，便于区分重复建枝与收编失败。
                 Map<String, Object> sd = new LinkedHashMap<String, Object>();
@@ -2646,9 +2650,7 @@ public final class SemQuestServer {
                 rec.put("nodeId", gr.nodeRef.id);
                 rec.put("auto", Boolean.TRUE);   // 生长来源标记：回放时零模型恢复，viz 可识别为自动长出
                 t.grown.add(rec);
-                // 主语口径（节点主语只由判定面决定，不由抽取模型决定）：承接 → 节点直接挂归属命中的主语
-                //（零登记，主语表不动）；判定面有主语但未承接 → 字面登记（§3.3 主语创建唯一时机）；
-                // 判定面判无主语 → 零动作（生成提示词也未注入 subject 规则，两端同源不打架）
+                // 新主语只在分支通过验收后登记，避免回滚留下空主语。
                 if (groupSubject != null) {   // 承接口径随组：新枝挂触发生长的组主语（多主语命中时各归各）
                     String owner = groupSubject;
                     t.tree.setNodeSubject(gr.nodeRef, owner);
@@ -2658,8 +2660,8 @@ public final class SemQuestServer {
                     sd.put("subject", owner);
                     Trace.record(t.id, "act.subject-node",
                             "判据节点承接主语 · " + owner + "（判据节点 " + name + "）", sd, null, null, 0, 0, 0);
-                } else if (injectSubject) {
-                    SemQuestTree.SubjectAttach sa = t.tree.attachSubject(gr.nodeRef, b.length>2 ? b[2] : null, null);
+                } else if (literal != null) {
+                    SemQuestTree.SubjectAttach sa = t.tree.attachSubject(gr.nodeRef, literal);
                     if (sa != null) {
                         if (!subj.hits.contains(sa.name)) subj.hits.add(sa.name);
                         rec.put("subject", sa.name);   // 回放重建指针用（主语表由 subjects 键独立落盘）
@@ -2672,10 +2674,7 @@ public final class SemQuestServer {
                                 sa.created ? "新建主语节点 · " + sa.name + "（判据节点 " + name + "）"
                                         : "判据节点归入主语 · " + sa.name + "（" + sa.literal + "）",
                                 sd, null, null, 0, 0, 0);
-                        if (sa.created) {
-                            subjectFirstProfile(t, gen, sa.name,
-                                    java.util.Collections.singletonList(content), cfg);   // 新建即首抽（§5 慢启动起点）
-                        }
+                        // 统一由 commitSubjectAssign 挂入当前文档后首抽，画像游标才能覆盖这条记录。
                     }
                 }
                 // 新枝主语归位：归属未承接场景生长发生在落兜 parent（无主语分区/普通节点）下——
@@ -3826,6 +3825,8 @@ public final class SemQuestServer {
         boolean changed = tree.setQuestFallback("true".equalsIgnoreCase(cfg.get("quest.fallback", "false")),
                 cfg.getInt("quest.fallbackLimit", 10));
         changed |= tree.setNearMargin(cfg.getDouble("quest.nearMargin", 0));
+        changed |= tree.setPathFallback("true".equalsIgnoreCase(cfg.get("quest.pathFallback", "false")));
+        changed |= tree.setSubjectFallbackLimit(cfg.getInt("quest.subjectFallbackLimit", 2));
         return tree.setDocFilter(on,
                 cfg.getInt("docFilter.batch", 20),
                 cfg.getDouble("docFilterGate", 0.6),
@@ -3859,8 +3860,8 @@ public final class SemQuestServer {
                 cfg.getInt("dimMatrixMaxPairs", 0));
     }
 
-    /** 主语系统组配置热载应用（on/前置与归属门/画像增量批次/撞阈值融合门/画像扫描窗口上限；
-     *  另须 prompt.subject.{pre,criterion,profile,sim} 模板就位才实际判定，模板未配置时静默禁用）。 */
+    /** 主语系统组配置热载应用（on/归属门/画像增量批次/撞阈值融合门/画像扫描窗口上限；
+     *  另须 prompt.subject.{criterion,profile,sim} 模板就位才实际判定，模板未配置时静默禁用）。 */
     private static void applySubject(Config cfg, SemQuestTree tree) {
         tree.setSubject(
                 "true".equalsIgnoreCase(cfg.get("subject.on", "false")),
@@ -3868,7 +3869,9 @@ public final class SemQuestServer {
                 cfg.getInt("subject.profile.batch", 32),
                 cfg.getDouble("subject.simGate", 0.85),
                 cfg.getInt("subject.maxDocs", 64));
+        tree.setSubjectNameFilter("true".equalsIgnoreCase(cfg.get("subject.nameFilter", "true")));
         tree.setQuestSubjectGate(cfg.getDouble("quest.subjectGate", 0.6));   // quest 主语探测独立门控（宽语义「可能有关系」）
+        tree.setCompactNamedSubject("true".equalsIgnoreCase(cfg.get("quest.compactNamedSubject", "false")));
         tree.setQuestRepeatSubjectProfile("true".equalsIgnoreCase(cfg.get("quest.repeatSubjectProfile", "false")));
     }
 
@@ -3878,6 +3881,62 @@ public final class SemQuestServer {
      *  （trace-000029 教训：回退后 quest 丢 doc 过滤与类目收编，无 __cat 双题）。表级 PUT 单独改过的
      *  gate 会被回退重置为全局基线（快照不含表级覆盖，可接受）。 */
     static void applyExtra(Config cfg, SemQuestTree tree) {
+        tree.configureSubjectRouting(new SubjectRouting(
+                cfg.getInt("subject.candidateLimit", SubjectRouting.DEFAULT.writeLimit),
+                cfg.getInt("quest.subjectLimit", SubjectRouting.DEFAULT.searchLimit),
+                cfg.getInt("subject.activityLimit", SubjectRouting.DEFAULT.activityLimit),
+                cfg.getInt("quest.subjectExcerptChars", SubjectRouting.DEFAULT.excerptChars)));
+        tree.configureSubjectScope(
+                PromptLoader.readOptional("prompt.quest.subjectScope", cfg.get("prompt.quest.subjectScope", "prompts/quest-subject-scope.txt")),
+                PromptLoader.readOptional("prompt.quest.subjectIntent", cfg.get("prompt.quest.subjectIntent", "prompts/quest-subject-intent.txt")));
+        boolean implicit = "true".equalsIgnoreCase(cfg.get("subject.implicit", "true"));
+        boolean subjectReview = "true".equalsIgnoreCase(cfg.get("subject.review", "true"));
+        tree.configureImplicitSubject(
+                implicit ? PromptLoader.read("prompt.subject.implicit", cfg.get("prompt.subject.implicit", "prompts/subject-implicit.txt")) : null,
+                implicit && subjectReview ? PromptLoader.read("prompt.subject.implicitReview",
+                        cfg.get("prompt.subject.implicitReview", "prompts/subject-implicit-review.txt")) : null,
+                cfg.getDouble("subject.implicitStrong", 0.8),
+                cfg.getInt("subject.implicitMaxOwners", SubjectCandidates.DEFAULT_MAX_OWNERS));
+        tree.configureProfileUpdates("true".equalsIgnoreCase(cfg.get("subject.profile.adaptive", "true")),
+                cfg.getInt("subject.profile.sharedBatch", SubjectWindow.DEFAULT_SHARED_BATCH),
+                cfg.getInt("subject.sim.maxPeers", SubjectPeers.DEFAULT_LIMIT));
+        tree.setSubjectRelatedTemplate(tree.adaptiveProfiles() ? PromptLoader.readOptional("prompt.subject.simRelated",
+                cfg.get("prompt.subject.simRelated", "prompts/subject-sim-related.txt")) : null);
+        int rephrases = cfg.getInt("subject.profile.rephrases", SubjectProfile.DEFAULT_REPHRASES);
+        tree.configureSubjectRephrases(rephrases, implicit && subjectReview && rephrases > 0
+                ? PromptLoader.readOptional("prompt.subject.rephraseReview",
+                        cfg.get("prompt.subject.rephraseReview", "prompts/subject-rephrase-review.txt")) : null);
+        double historyGate = cfg.getDouble("subject.historyGate", SubjectHistory.DEFAULT_GATE);
+        boolean history = implicit && rephrases > 0 && historyGate > 0;
+        tree.configureSubjectHistory(historyGate, history
+                ? PromptLoader.readOptional("prompt.subject.history",
+                        cfg.get("prompt.subject.history", "prompts/subject-history.txt")) : null,
+                history ? PromptLoader.readOptional("prompt.subject.historyRole",
+                        cfg.get("prompt.subject.historyRole", "prompts/subject-history-role.txt")) : null);
+        tree.configureSharedAlias("true".equalsIgnoreCase(cfg.get("subject.sharedAlias", "true"))
+                ? PromptLoader.read("prompt.subject.shared", cfg.get("prompt.subject.shared", "prompts/subject-shared.txt")) : null);
+        tree.configureSubjectReview(subjectReview
+                ? PromptLoader.read("prompt.subject.review", cfg.get("prompt.subject.review", "prompts/subject-review.txt")) : null,
+                cfg.getDouble("subject.reviewMin", 0.1));
+        tree.configureListRoute("true".equalsIgnoreCase(cfg.get("quest.listRoute","false"))
+                ? PromptLoader.read("prompt.list.route",cfg.get("prompt.list.route","prompts/list-route.txt")) : null);
+        boolean listFilter = "true".equalsIgnoreCase(cfg.get("quest.listFilter","false"));
+        tree.configureListFilter(listFilter
+                ? PromptLoader.read("prompt.doc.list", cfg.get("prompt.doc.list", "prompts/doc-list.txt")) : null);
+        boolean borderReview = "true".equalsIgnoreCase(cfg.get("quest.borderReview","false"));
+        boolean emptyReview = "true".equalsIgnoreCase(cfg.get("quest.emptyReview","false"));
+        String evidence = borderReview || emptyReview
+                ? PromptLoader.read("prompt.doc.border",cfg.get("prompt.doc.border","prompts/doc-border.txt")) : null;
+        tree.configureBorder(borderReview ? evidence : null);
+        tree.configureEmptyReview(emptyReview ? evidence : null);
+        boolean verifyCategory = "true".equalsIgnoreCase(cfg.get("quest.catVerify", "false"));
+        tree.configureCategoryVerify(
+                verifyCategory ? PromptLoader.read("prompt.cat.verify", cfg.get("prompt.cat.verify", "prompts/cat-verify.txt")) : null,
+                verifyCategory ? PromptLoader.read("prompt.cat.sample", cfg.get("prompt.cat.sample", "prompts/cat-sample.txt")) : null);
+        tree.configureWideSearch(PromptLoader.readOptional("prompt.noul.search.wide",
+                cfg.get("prompt.noul.search.wide", null)));
+        tree.configureReview("true".equalsIgnoreCase(cfg.get("quest.review","true"))
+                ? PromptLoader.readOptional("prompt.docreview", cfg.get("prompt.docreview","prompts/doc-review.txt")) : null);
         tree.configureIntent(PromptLoader.readOptional("prompt.dim.reduce.intent",
                 cfg.get("prompt.dim.reduce.intent","prompts/reduce-intent.txt")));
         tree.configureOverlap("true".equalsIgnoreCase(cfg.get("placement.overlap","true"))
@@ -3903,16 +3962,12 @@ public final class SemQuestServer {
         applySubject(cfg, tree);
     }
 
-    /**
-     * 主语归属判定（只读，DESIGN-subject-node §4 ①②）：前置题 → 过线 → 主语表全表归属题。
-     * 主语系统关闭或模板未配置返回 null；判定调用失败记动作流事件后返回 null——归属失败不阻塞
-     * 落位（本条 doc 照常入库，无主语归属，失败路径按 §8.5 留痕）。
-     */
+    /** 只读判断现有主语。请求失败时仍允许落位，避免再次请求或误建主语。 */
     private static SemQuestTree.SubjectAssign subjectAssignOf(Table t, String content, String docId) {
         if (!t.tree.subjectOn()) return null;
         SemQuestTree.SubjectAssign assign;
         try {
-            assign = t.tree.assignSubjects(content);   // 树内串行：subject-pre → 过线 → subject-assign @ SUBJECTS
+            assign = t.tree.assignSubjects(content, docId);
         } catch (IOException e) {
             Map<String, Object> d = new LinkedHashMap<String, Object>();
             d.put("docId", docId);
@@ -3920,34 +3975,62 @@ public final class SemQuestServer {
             Trace.record(t.id, "act.subject-assign", "主语归属判定失败 · " + docId, d, null, null, 0, 0, 0);
             return null;
         }
-        // 判定即记事件（动作流时序 = 真实请求时序：subject-pre → subject-assign → add → …；
-        // 提交在生长后解耦，见 commitSubjectAssign §8.4）
-        Map<String, Object> pd = new LinkedHashMap<String, Object>();
-        pd.put("docId", docId);
-        pd.put("preProb", assign.preProb);
-        pd.put("hasSubject", assign.hasSubject);
-        if (assign.evidence!=null) pd.put("evidence",assign.evidence);
-        Trace.record(t.id, "act.subject-pre",
-                assign.evidence!=null ? assign.evidence+" · "+docId : assign.hasSubject ? "主语前置过线 · " + docId : "无主体泛泛陈述 · " + docId, pd, null, null, 0, 0, 0);
-        if (assign.hasSubject) {
-            Map<String, Object> ad = new LinkedHashMap<String, Object>();
-            ad.put("docId", docId);
-            ad.put("hits", new ArrayList<>(assign.hits));
-            if (!assign.probs.isEmpty()) ad.put("probs", assign.probs);
-            Trace.record(t.id, "act.subject-assign",
-                    assign.hits.isEmpty() ? "归属判定无命中 · " + docId : "归属 → " + String.join("、", assign.hits),
-                    ad, null, null, 0, 0, 0);
+        if (assign == null) return null;
+        int total = t.tree.subjectCount();
+        int candidates = assign.candidates.size();
+        Map<String, Object> detail = new LinkedHashMap<String, Object>();
+        detail.put("docId", docId);
+        detail.put("subjectCount", total);
+        detail.put("candidates", candidates);
+        detail.put("candidateNames", assign.candidates);
+        if (assign.subjectRoute != null) detail.put("subjectRoute", assign.subjectRoute);
+        detail.put("mentioned", assign.mentioned);
+        if (!assign.implicit.isEmpty()) {
+            detail.put("implicit", assign.implicit);
+            detail.put("profileClues", assign.profileClues);
         }
+        if (!assign.skippedClues.isEmpty()) detail.put("skippedClues", assign.skippedClues);
+        if (!assign.rephraseSources.isEmpty()) detail.put("rephraseSources", assign.rephraseSources);
+        if (!assign.historyClues.isEmpty()) {
+            Map<String, Object> evidence = new LinkedHashMap<>();
+            assign.historyClues.forEach((name, entry) -> evidence.put(name, entry.view()));
+            detail.put("historyClues", evidence);
+            if (!assign.sharedHistory.isEmpty()) detail.put("sharedHistory", assign.sharedHistory);
+        }
+        if (!assign.sharedAliases.isEmpty()) {
+            detail.put("sharedAliases", assign.sharedAliases);
+            detail.put("disambiguated", assign.disambiguated);
+        }
+        if (!assign.sharedScores.isEmpty()) {
+            detail.put("sharedScores", assign.sharedScores);
+            detail.put("subjectGate", t.tree.subjectGate());
+        }
+        detail.put("hits", new ArrayList<>(assign.hits));
+        if (!assign.probs.isEmpty()) detail.put("probs", assign.probs);
+        if (!assign.reviewProbs.isEmpty() || assign.reviewFailed) {
+            detail.put("reviewProbs", assign.reviewProbs);
+            detail.put("recovered", assign.recovered);
+            detail.put("implicitRejected", assign.implicitRejected);
+            detail.put("reviewFailed", assign.reviewFailed);
+        }
+        String title = candidates == 0 ? "主语表为空，跳过归属 · " + docId
+                : assign.hits.isEmpty() ? "归属判定无命中 · " + docId
+                : "归属 → " + String.join("、", assign.hits);
+        if (total > 1) title += "（候选 " + candidates + "/" + total + "）";
+        if (assign.subjectRoute != null && Boolean.TRUE.equals(assign.subjectRoute.get("activityFallback")))
+            title += " · 活跃主语补选";
+        if (!assign.disambiguated.isEmpty()) title += " · 同名对照 " + assign.disambiguated.size() + " 题";
+        if (!assign.profileClues.isEmpty()) title += " · 隐含候选 " + assign.profileClues.size();
+        if (!assign.rephraseSources.isEmpty()) title += " · 等价描述 " + assign.rephraseSources.size();
+        if (!assign.historyClues.isEmpty()) title += "（历史核验 " + assign.historyClues.size() + "）";
+        if (!assign.recovered.isEmpty()) title += " · 复核补回 " + String.join("、", assign.recovered);
+        if (!assign.implicitRejected.isEmpty()) title += " · 复核排除 " + String.join("、", assign.implicitRejected);
+        if (assign.reviewFailed) title += " · 复核未完成";
+        Trace.record(t.id, "act.subject-assign", title, detail, null, null, 0, 0, 0);
         return assign;
     }
 
-    /**
-     * 主语归属延迟提交（§8.4）：落位与判据生成（growOnFallback）都成功后才写 doc.subjects 与
-     * 主语表 docIds——归属结果在 growOnFallback 前用入库前主语表判定（pre/assign 事件已在判定时
-     * 记入动作流），期间主语表可能被新生成判据改动，提交值始终以判定时的 hits 为准。响应体带
-     * subjects 名列表（无命中/前置不过线为 null）。命中后接画像增量窗口检查（§5）与相似度
-     * 扫描融合（§6）。
-     */
+    /** 落位和生长验收完成后统一提交已命中及新登记的主语，并检查画像和纵向生长水位。 */
     private static void commitSubjectAssign(Table t, String docId, SemQuestTree.SubjectAssign assign,
                                             LinkedHashMap<String, Object> out,
                                             Config cfg, SwitchableBackend backend, GrowthState gstate) {
@@ -4006,107 +4089,129 @@ public final class SemQuestServer {
                 cfg.getInt("subject.profile.maxChars", 500));
     }
 
-    /** 画像字数护栏：超出 subject.profile.maxChars（默认 500）按句末标点截断——提示词已约束概述风格与上限，护栏防 LLM 超标。 */
-    private static String clampProfile(String profile, Config cfg) {
-        if (profile == null) return null;
+    /** 首抽和融合沿用原模板。增量可以只确认无变化，无需重述画像或重新生成旧短语。 */
+    private static SubjectProfile generateSubjectProfile(Table t, CriterionGenerator gen, String name,
+                                                          String previous, List<String> docs, boolean shared, Config cfg) throws IOException {
+        int limit = t.tree.subjectRephraseLimit();
         int max = cfg.getInt("subject.profile.maxChars", 500);
-        if (profile.length() <= max) return profile;
-        String head = profile.substring(0, max);
-        int cut = -1;
-        for (int i = head.length() - 1; i >= 0; i--) {
-            char ch = head.charAt(i);
-            if (ch == '。' || ch == '！' || ch == '？' || ch == '\n' || ch == '；') { cut = i + 1; break; }
-        }
-        return cut > 0 ? head.substring(0, cut) : head;
-    }
-
-    /**
-     * 主语画像增量窗口检查（§5）：任一命中主语 pending（seq &gt; lastProfileSeq）达到当前存量对应步长
-     * （慢启动门控：存量≤10 步长 1，之后倍增封顶 subject.profile.batch）→ 构造画像生成器融合出新画像写回
-     * （lastProfileSeq 同步推进），随后触发相似度扫描与融合（§6）。
-     * 生成失败保持旧画像与旧游标留待下次窗口（§8.2 #4 原子性），trace 留痕；缺凭据静默禁用。
-     */
-    private static void subjectProfileCheck(Table t, Config cfg, SwitchableBackend backend,
-                                            GrowthState gstate, List<String> hits) {
-        List<String> due = new ArrayList<String>();
-        for (String name : hits) {
-            if (t.tree.subjectProfileDue(name)) due.add(name);   // §5 慢启动门控：存量≤10步长1，之后倍增到封顶
-        }
-        if (due.isEmpty()) return;
-        CriterionGenerator gen = subjectGeneratorOf(cfg, backend, gstate, t);
-        if (gen == null) return;
-        for (String name : due) {
-            List<String> pending = t.tree.pendingSubjectDocs(name);
-            try {
-                String profile = clampProfile(gen.generateProfile(name, t.tree.subjectProfileOf(name), pending), cfg);
-                if (profile == null || profile.trim().isEmpty()) throw new IllegalStateException("画像生成为空");
-                t.tree.applySubjectProfile(name, profile);
-                Map<String, Object> d = new LinkedHashMap<String, Object>();
-                d.put("subject", name);
-                d.put("consumed", pending.size());
-                d.put("profile", profile);
-                Trace.record(t.id, "act.subject-profile",
-                        "画像增量 · " + name + "（+" + pending.size() + " doc）", d, null, null, 0, 0, 0);
-                subjectSimAndMerge(t, gen, name, cfg);
-            } catch (Exception e) {
-                Map<String, Object> d = new LinkedHashMap<String, Object>();
-                d.put("subject", name);
-                d.put("error", String.valueOf(e.getMessage()));
-                Trace.record(t.id, "act.subject-profile",
-                        "画像增量失败 · " + name + "（旧画像保持，留待下次窗口）", d, null, null, 0, 0, 0);
+        if (!previous.isEmpty() && !docs.isEmpty() && t.tree.adaptiveProfiles()
+                && !(gen instanceof CriterionGenerator.MockGenerator)) {
+            SubjectNode subject = t.tree.subjectOf(name);
+            String update = subject.window.urgent() ? PromptLoader.readOptional("prompt.subject.change",
+                    cfg.get("prompt.subject.change", "prompts/subject-change.txt")) : null;
+            if (update == null && shared) update = PromptLoader.readOptional("prompt.subject.updateShared",
+                    cfg.get("prompt.subject.updateShared", "prompts/subject-update-shared.txt"));
+            if (update == null) update = PromptLoader.readOptional("prompt.subject.update",
+                    cfg.get("prompt.subject.update", "prompts/subject-update.txt"));
+            if (update != null) {
+                String terms = limit == 0 ? null : PromptLoader.readOptional("prompt.subject.updateTerms",
+                        cfg.get("prompt.subject.updateTerms", "prompts/subject-update-terms.txt"));
+                if (terms != null) update += "\n" + terms.replace("{limit}", String.valueOf(limit));
+                String raw = gen.generateProfile(name, previous, docs, update);
+                return SubjectProfile.parseUpdate(raw, subject, docs, max, limit);
             }
         }
+        String template = limit == 0 ? null : PromptLoader.readOptional("prompt.subject.rephrases",
+                cfg.get("prompt.subject.rephrases", "prompts/subject-rephrases.txt"));
+        if (template != null) template = template.replace("{limit}", String.valueOf(limit));
+        String raw = gen.generateProfile(name, previous, docs, template);
+        return SubjectProfile.parse(raw, previous, docs, max, template == null ? 0 : limit);
     }
 
-    /**
-     * 新建主语首次画像抽取（§5 慢启动起点）：判据生成建主语时以样本内容为首条语料立即抽一次——
-     * 触发 doc 在归属判定时主语表还不存在（归属无命中挂不上 docIds），不在此首抽则慢启动门控
-     * 永远等不到第一次。生成失败保持空画像，留待后续归属命中触发窗口重试（§8.2 #4 口径）。
-     */
-    private static void subjectFirstProfile(Table t, CriterionGenerator gen, String name, List<String> samples, Config cfg) {
-        if (gen == null || samples == null || samples.isEmpty()) return;
-        try {
-            String profile = clampProfile(gen.generateProfile(name, "", samples), cfg);
-            if (profile == null || profile.trim().isEmpty()) throw new IllegalStateException("画像生成为空");
-            t.tree.applySubjectProfile(name, profile);
-            Map<String, Object> d = new LinkedHashMap<String, Object>();
-            d.put("subject", name);
-            d.put("consumed", samples.size());
-            d.put("profile", profile);
-            Trace.record(t.id, "act.subject-profile",
-                    "首抽画像 · " + name + "（新建主语，" + samples.size() + " 条样本）", d, null, null, 0, 0, 0);
-            subjectSimAndMerge(t, gen, name, cfg);
-        } catch (Exception e) {
-            Map<String, Object> d = new LinkedHashMap<String, Object>();
-            d.put("subject", name);
-            d.put("error", String.valueOf(e.getMessage()));
-            Trace.record(t.id, "act.subject-profile",
-                    "首抽画像失败 · " + name + "（保持空画像，留待下次窗口）", d, null, null, 0, 0, 0);
+    /** 归属与落位已提交。只为到期的主语构造生成器，前一个主语可能已触发融合。 */
+    private static void subjectProfileCheck(Table t, Config cfg, SwitchableBackend backend,
+                                            GrowthState gstate, List<String> hits) {
+        CriterionGenerator gen = null;
+        for (String name : hits) {
+            if (!t.tree.subjectProfileDue(name)) continue;
+            if (gen == null) gen = subjectGeneratorOf(cfg, backend, gstate, t);
+            if (gen == null) return;
+            List<SemQuestTree.Doc> batch = t.tree.subjectProfileBatch(name);
+            List<String> samples = new ArrayList<>();
+            for (SemQuestTree.Doc doc : batch) samples.add(doc.content);
+            if (t.tree.adaptiveProfiles() && samples.size() > 1) {
+                // 相同正文仅保留最后一次出现的位置，避免 A → B → A 被读成 A → B。
+                Set<String> unique = new LinkedHashSet<>();
+                for (String text : samples) { unique.remove(text); unique.add(text); }
+                samples = new ArrayList<>(unique);
+            }
+            updateSubjectProfile(t, gen, name, t.tree.subjectProfileOf(name), samples, batch, cfg);
         }
     }
 
+    /** 延伸首抽的验收样本没有挂载指针，不能顺带消费未送出的文档。 */
+    private static void updateSubjectProfile(Table t, CriterionGenerator gen, String name, String previous,
+                                             List<String> samples, List<SemQuestTree.Doc> batch, Config cfg) {
+        SubjectNode subject = t.tree.subjectOf(name);
+        if (gen == null || samples == null || samples.isEmpty() || subject == null) return;
+        boolean first = previous == null || previous.trim().isEmpty();
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("subject", name);
+        d.put("reason", first ? "首抽" : t.tree.profileReason(subject));
+        d.put("samples", samples.size());
+        boolean same;
+        try {
+            boolean shared = batch.stream().anyMatch(doc -> doc.subjects != null && doc.subjects.size() > 1);
+            SubjectProfile profile = generateSubjectProfile(t, gen, name, first ? "" : previous, samples, shared, cfg);
+            same = !first && profile.text.equals(previous);
+            if (same && t.tree.adaptiveProfiles() && profile.rephrases.equals(subject.rephrases)) {
+                t.tree.consumeSubjectBatch(subject, batch);
+            } else {
+                t.tree.applySubjectProfile(subject, profile.text, profile.rephrases, batch);
+            }
+            d.put("consumed", batch.size());
+            d.put("pending", subject.window.size());
+            d.put("changed", !same);
+            d.put("profile", profile.text);
+            if (!subject.rephrases.isEmpty()) d.put("rephrases", subject.rephrases);
+            String action = first ? "首抽画像" : same ? "画像不变" : "画像增量";
+            String volume = batch.isEmpty() ? "样本 " + samples.size() + " 条" : "处理 " + batch.size() + " 条";
+            if (batch.size() > samples.size()) volume += "，去重后 " + samples.size() + " 条";
+            Trace.record(t.id, "act.subject-profile",
+                    action + " · " + name + "（" + volume + "）", d, null, null, 0, 0, 0);
+        } catch (Exception e) {
+            if (!batch.isEmpty()) t.tree.subjectProfileFailed(subject);
+            d.put("error", String.valueOf(e.getMessage()));
+            d.put("pending", subject.window.size());
+            if (subject.window.retryAt() > 0) d.put("retryAt", subject.window.retryAt());
+            Trace.record(t.id, "act.subject-profile", "画像生成失败 · " + name + "（保留原画像，留待下次窗口）",
+                    d, null, null, 0, 0, 0);
+            return;
+        }
+        subjectSimAndMerge(t, gen, name, cfg, same && t.tree.adaptiveProfiles());
+    }
+
     /**
-     * 相似度扫描与融合（§6）：画像更新后对本主语对其余主语出 sim 题更新矩阵行，撞线（≥ subject.simGate）
+     * 相似度扫描与融合（§6）：画像更新后只比对入选的主语。撞线（≥ subject.simGate）
      * 名单经连通分量展开（间接撞线成员并入）后 &gt;1 组 → 组内多画像一次性融合生成新画像，树侧
      * mergeSubjects 六步融合。融合在当前变更会话快照保护下（§8.3）；生成失败跳过融合（矩阵行已更新，下次窗口重试）。
      */
-    private static void subjectSimAndMerge(Table t, CriterionGenerator gen, String name, Config cfg) {
+    private static void subjectSimAndMerge(Table t, CriterionGenerator gen, String name, Config cfg, boolean reuse) {
         List<String> hitNames;
+        Map<String, Object> sd = new LinkedHashMap<>();
+        Map<String, Object> historyCheck = new LinkedHashMap<>();
         try {
-            hitNames = t.tree.subjectSimScan(name);
-        } catch (IOException e) {
+            hitNames = t.tree.subjectSimScan(name, historyCheck, reuse, sd);
+        } catch (IOException | RuntimeException e) {
             Map<String, Object> d = new LinkedHashMap<String, Object>();
             d.put("subject", name);
             d.put("error", String.valueOf(e.getMessage()));
             Trace.record(t.id, "act.subject-sim", "相似度扫描失败 · " + name, d, null, null, 0, 0, 0);
             return;
         }
-        Map<String, Object> sd = new LinkedHashMap<String, Object>();
+        int compared = (Integer) sd.getOrDefault("compared", 0);
+        if (historyCheck.isEmpty() && compared == 0) return;
         sd.put("subject", name);
         sd.put("hits", hitNames);
-        Trace.record(t.id, "act.subject-sim",
-                hitNames.isEmpty() ? "相似度扫描 · 无撞线" : "相似度撞线 · " + String.join("、", hitNames),
-                sd, null, null, 0, 0, 0);
+        String title = compared == 0 ? "核验新证据" : hitNames.isEmpty()
+                ? "相似度扫描 · 无撞线" : "相似度撞线 · " + String.join("、", hitNames);
+        if (!historyCheck.isEmpty()) {
+            sd.put("historyCheck", historyCheck);
+            title += " · 历史措辞「" + historyCheck.get("term") + "」"
+                    + (!historyCheck.containsKey("score") ? "缺分" : Boolean.TRUE.equals(historyCheck.get("accepted")) ? "通过" : "未通过");
+        }
+        if (compared > 0) title += "（比对 " + compared + " 个主语）";
+        Trace.record(t.id, "act.subject-sim", title, sd, null, null, 0, 0, 0);
         if (hitNames.isEmpty()) return;
         List<String> comp = t.tree.subjectExpandComponent(hitNames);
         if (!comp.contains(name)) comp.add(name);
@@ -4114,9 +4219,8 @@ public final class SemQuestServer {
         try {
             StringBuilder pb = new StringBuilder();   // 组内画像逐行列举作为「当前画像」输入（docs 空）
             for (String s : comp) pb.append("- ").append(s).append("：").append(t.tree.subjectProfileOf(s)).append('\n');
-            String merged = clampProfile(gen.generateProfile(name, pb.toString(), new ArrayList<String>()), cfg);
-            if (merged == null || merged.trim().isEmpty()) throw new IllegalStateException("融合画像生成为空");
-            Map<String, Object> rep = t.tree.mergeSubjects(comp, merged);
+            SubjectProfile merged = generateSubjectProfile(t, gen, name, pb.toString(), Collections.emptyList(), false, cfg);
+            Map<String, Object> rep = t.tree.mergeSubjects(comp, merged.text, merged.rephrases);
             // grown 记录的 subject 字段同步正名迁移：否则重启回放 setNodeSubject 会把融合前的指针写回（分区错位）
             Object keepName = rep.get("keep");
             if (keepName instanceof String) {
@@ -4590,7 +4694,7 @@ public final class SemQuestServer {
                     break;
                 }
                 if (subjAttach != null && subjAttach.created) {
-                    subjectFirstProfile(t, gen, subjAttach.name, plan.samples, cfg);   // 新建即首抽（验收已过，锁外）
+                    updateSubjectProfile(t, gen, subjAttach.name, "", plan.samples, Collections.emptyList(), cfg);   // 新建即首抽（验收已过，锁外）
                 }
                 rounds++;
                 movedAll += movedThis;
@@ -5003,8 +5107,7 @@ public final class SemQuestServer {
             String id = iv instanceof String && !((String) iv).trim().isEmpty()
                     ? ((String) iv).trim() : "U-" + Long.toString(System.currentTimeMillis(), 36);
             try {
-                // 判定面顺序（§4）：① 主语判定面（subject-pre → subject-assign @ SUBJECTS）→ ② 判据树语义面
-                // （add @ ROOT 起）——归属判定用入库前主语表（只读），事件随判定即时入流
+                // 用写入前的主语表完成一次归属，再按分区落位。
                 SemQuestTree.SubjectAssign subj = subjectAssignOf(t, ((String) cv).trim(), id);
                 int previousSize=t.tree.docCount();
                 SemQuestTree.AddReport rep = t.tree.add(id, ((String) cv).trim(), subj);   // 主语判定随行（分区表分区路由）
@@ -5107,7 +5210,7 @@ public final class SemQuestServer {
                 String id = iv instanceof String && !((String) iv).trim().isEmpty()
                         ? ((String) iv).trim() : "U-" + Long.toString(System.currentTimeMillis(), 36) + "-" + i;
                 try {
-                    SemQuestTree.SubjectAssign subj = subjectAssignOf(t, ((String) cv).trim(), id);   // ① 主语判定面（前置→归属，只读）
+                    SemQuestTree.SubjectAssign subj = subjectAssignOf(t, ((String) cv).trim(), id);   // ① 只读判断已有主语
                     SemQuestTree.AddReport rep = t.tree.add(id, ((String) cv).trim(), subj);          // ② 判据树语义面（分区表分区路由）
                     LinkedHashMap<String, Object> r = new LinkedHashMap<String, Object>();
                     r.put("id", id);
@@ -5212,7 +5315,10 @@ public final class SemQuestServer {
                 // 非节点名 → 走自然语言检索
             }
             try {
-                SemQuestTree.QuestReport rep = t.tree.quest(query, confirm);
+                SubjectRouting.Mode scope = Boolean.TRUE.equals(req.get("fullSubjects")) ? SubjectRouting.Mode.ALL
+                        : Boolean.TRUE.equals(req.get("includeSubjectTies")) ? SubjectRouting.Mode.WITH_TIES
+                        : SubjectRouting.Mode.SEARCH;
+                SemQuestTree.QuestReport rep = t.tree.quest(query, confirm, scope);
                 Map<String, Object> out = questMap(t.tree, rep);
                 // 纯读：检索只按现有结构下行，查不到就是查不到——不为查询改树（生长在 add/addBatch 触发）
                 json(ex, 200, Json.write(out));
@@ -5603,6 +5709,8 @@ public final class SemQuestServer {
             }
             m.put("latencyMs", s.latencyMs);
             m.put("inputTokens", s.inputTokens);
+            m.put("upstreamCostUsd", s.upstreamCostUsd);
+            m.put("requestId", s.requestId);
             m.put("outputTokens", s.outputTokens);
             out.add(m);
         }
@@ -5624,6 +5732,7 @@ public final class SemQuestServer {
         out.put("fastPath", rep.fast);   // true = 查询缓存直出（同款查询零模型返回，steps 为首次慢路轨迹复放）
         out.put("elapsedMs", Long.valueOf(rep.elapsedMs));   // 全程耗时 ms（并发下探+doc 过滤计时，事件流同源）
         out.put("matchedLeaves", new ArrayList<Object>(rep.matchedLeaves));
+        if (rep.subjectRoute != null) out.put("subjectRoute", rep.subjectRoute);
         List<Object> ranked = new ArrayList<Object>();
         for (SemQuestTree.RankedDoc rd : rep.ranked) {
             LinkedHashMap<String, Object> m = new LinkedHashMap<String, Object>();
@@ -5636,6 +5745,12 @@ public final class SemQuestServer {
         }
         out.put("ranked", ranked);
         LinkedHashMap<String, Object> df = new LinkedHashMap<String, Object>();
+        df.put("emptyReviewTotal", rep.emptyReviewTotal);
+        df.put("emptyRecovered", rep.emptyRecovered);
+        df.put("borderTotal", rep.borderTotal);
+        df.put("borderRecovered", rep.borderRecovered);
+        df.put("reviewTotal", rep.reviewTotal);
+        df.put("reviewRemoved", rep.reviewRemoved);
         df.put("total", rep.docFilterTotal);           // 去重待过滤 doc 总数（未执行=0）
         df.put("kept", rep.docFilterKept);             // 过滤后保留数（未执行=0）
         df.put("calls", rep.docFilterCalls);           // 过滤判定批次数
@@ -5646,6 +5761,15 @@ public final class SemQuestServer {
             df.put("nearScore", rep.nearScore);
             df.put("nearTotal", rep.nearTotal);
             df.put("nearKept", rep.nearKept);
+        }
+        if (rep.pathFallbackReason != null) {
+            df.put("pathFallbackTotal", rep.pathFallbackTotal);
+            df.put("pathFallbackKept", rep.pathFallbackKept);
+            df.put("pathFallbackReason", rep.pathFallbackReason);
+            if (!rep.subjectFallbackIds.isEmpty()) {
+                df.put("subjectFallbackTotal", rep.subjectFallbackIds.size());
+                df.put("subjectFallbackKept", rep.ranked.stream().filter(d -> rep.subjectFallbackIds.contains(d.docId)).count());
+            }
         }
         if (rep.fallbackReason != null) {
             df.put("fallbackReason", rep.fallbackReason);
@@ -5661,8 +5785,8 @@ public final class SemQuestServer {
         return out;
     }
 
-    /** quest 轨迹 JSON：通用字段同 stepsJson；DOC_FILTER 步骤另附每条 doc 的原文与判定详情
-     *  （content=doc 原文、p=判定 P(相关)、kept=是否过 docFilterGate 采纳线——viz 点击展开逐条查看，
+    /** quest 轨迹 JSON：通用字段同 stepsJson；过滤、证据复核步骤另附每条 doc 的原文与判定详情
+     *  （content=doc 原文、p=判定 P(相关)、kept=是否通过本步采纳线——viz 点击展开逐条查看，
      *  含被滤掉的 doc：ranked 只露过门内容，被判掉的只在轨迹详情可见）。 */
     private static List<Object> questStepsJson(SemQuestTree tree, List<SemQuestTree.Step> steps,
                                                Map<String, String> contents, SemQuestTree.QuestReport rep) {
@@ -5678,18 +5802,23 @@ public final class SemQuestServer {
             }
             m.put("latencyMs", s.latencyMs);
             m.put("inputTokens", s.inputTokens);
+            m.put("upstreamCostUsd", s.upstreamCostUsd);
+            m.put("requestId", s.requestId);
             m.put("outputTokens", s.outputTokens);
             if (s.supplement != null) m.put("supplement", s.supplement);
             if (s.supplement != null && s.supplement.startsWith("根兜底补检"))
                 m.put("fallbackReason", rep.fallbackReason);
-            if ("DOC_FILTER".equals(s.node) && s.probs != null && !s.probs.isEmpty()) {
+            boolean evidenceReview = "DOC_EMPTY_REVIEW".equals(s.node) || "DOC_BORDER".equals(s.node);
+            if (("DOC_FILTER".equals(s.node) || evidenceReview) && s.probs != null && !s.probs.isEmpty()) {
+                double threshold = evidenceReview ? tree.evidenceGate() : gate;
+                m.put("gate", threshold);
                 List<Object> docs = new ArrayList<Object>();
                 for (Map.Entry<String, Double> e : s.probs.entrySet()) {
                     LinkedHashMap<String, Object> d = new LinkedHashMap<String, Object>();
                     d.put("docId", e.getKey());
                     d.put("content", contents.get(e.getKey()));
                     d.put("p", e.getValue());
-                    d.put("kept", Boolean.valueOf(e.getValue() != null && e.getValue() >= gate));
+                    d.put("kept", e.getValue() != null && e.getValue() >= threshold && e.getValue() <= 1);
                     docs.add(d);
                 }
                 m.put("docs", docs);

@@ -50,6 +50,7 @@ growth.maxNew=2
 # 占位符：{parent}=层节点名、{siblings}=现有分支清单、{count}/{samples}=落兜底内容、{maxNew}=上限
 # 未配置/文件不可读/内容空白 → 生长步直接记 growthStep.failed（代码零内置模板，不给默认）
 growth.prompt=prompts/growth-prompt.txt
+growth.subject.rules=prompts/growth-subject-rules.txt
 
 # ── 节点延伸（深度生长）：叶存量超水位 → 后台串行拆细该节点（不阻塞 add/quest）──
 # 触发双通道：① 水位自动（add 落位后检查）② viz 右键手动触发；false 关闭（生长总开关也须开）
@@ -142,7 +143,7 @@ trace.enabled=true
 # 判 no 即正常下探（行为与现状一致），「细问题但内容缺位」天然返回空。
 # 根层也可触发。子树文档数超 questCatScope.maxDocs 时走 confirm 确认。默认开，模板缺省即禁用。
 questCatScope=true
-questCatGate=0.65
+questCatGate=0.80
 questCatScope.maxDocs=200
 prompt.quest.catscope=prompts/cat-scope-prompt.txt
 
@@ -204,35 +205,83 @@ prompt.dim.pair=prompts/dim-pair-question.txt
 prompt.dim.fix=prompts/dim-fix-prompt.txt
 
 # ── 主语节点系统（DESIGN-subject-node）──
-# doc 进库双题判定：前置题（内容是否谈论可命名主语，P ≥ subject.gate 过线）→ 过线则对主语表
-# 每节点一道归属题（判据=画像正文），命中（P ≥ subject.gate）记入 doc.subjects。
+# 写入时批量判断候选主语，空表不发请求。达到 subject.gate 的主语按分区落位。
+# 未命中时先走无主语分区，若触发生长则随判据抽取主语，验收通过后登记。
 # quest/add/dim 各判定题面统一拼装「主语：〈名〉 判据 〈原文〉」——判据文本不带主语，主语指针系统自维护；
 # 主语创建唯一时机=判据节点生成时字面抽取未命中；归属判定只消费主语表不创建。
 # 默认关；模板缺省对应子机制静默禁用。
 subject.on=false
+# 优先比较被点名和有画像线索的对象。关闭后使用原有全表判断。
+subject.nameFilter=true
+# 大表写入的候选预算。独立点名和具体线索优先保留。
+# 表内主语数未超过预算时沿用原筛选。设为 0 关闭预算。
+subject.candidateLimit=16
+# 大表写入或检索无线索、检索只在原文命中一个短词时，按最近活跃程度补足候选，不超过各自的预算。
+subject.activityLimit=4
+# 用原文中的身份、关系和特征等线索找未点名对象。关闭后恢复旧的称谓筛选。
+subject.implicit=true
+# 过线但低于此分时确认隐含候选。等价描述的否定分达到此值时不补查。设为 0 停用两项限制。
+subject.implicitStrong=0.8
+# 另有更具体的指代时，超过该数量的主语共用的画像线索不再扩充候选。设为 0 不限制。
+subject.implicitMaxOwners=8
+# 仅靠共享称谓入选时，在首判题中列出同名候选，不额外请求。
+subject.sharedAlias=true
+# 补查有独立线索的未命中对象，并确认隐含候选的临界命中。最多追加一次批量判断。
+subject.review=true
+# 仅补查首判分数位于 [subject.reviewMin, subject.gate) 的未命中候选。
+subject.reviewMin=0.1
 subject.gate=0.5
 subject.profile.batch=32
+# 首抽立即执行，普通共同事件攒批，明确变更可优先更新。关闭后沿用基础步长与原模板。
+subject.profile.adaptive=true
+subject.profile.sharedBatch=4
+# 每次画像比对的其他主语数上限。0 不限制。历史措辞最多另加一道核验题。
+subject.sim.maxPeers=16
 # 画像字数上限（值动态注入画像提示词 {maxChars} 上限句；代码按句末标点截断兜底护栏）
 subject.profile.maxChars=500
+# 每个主语的生成短语与历史短语分别受此上限约束。0 关闭两者，只补候选，不登记别名。
+subject.profile.rephrases=3
+# 同一说法在两条独立点名记忆中出现时，每轮最多核验一题，有画像比对则合并请求。0 停用历史学习和匹配。
+subject.historyGate=0.90
 subject.simGate=0.85
 subject.maxDocs=64
-prompt.subject.pre=prompts/subject-pre.txt
 prompt.subject.criterion=prompts/subject-criterion.txt
+prompt.subject.implicit=prompts/subject-implicit.txt
+prompt.subject.implicitReview=prompts/subject-implicit-review.txt
+prompt.subject.shared=prompts/subject-shared.txt
+prompt.subject.review=prompts/subject-review.txt
 prompt.subject.profile=prompts/subject-profile.txt
+prompt.subject.update=prompts/subject-update.txt
+prompt.subject.updateShared=prompts/subject-update-shared.txt
+prompt.subject.change=prompts/subject-change.txt
+prompt.subject.updateTerms=prompts/subject-update-terms.txt
+prompt.subject.rephrases=prompts/subject-rephrases.txt
+prompt.subject.history=prompts/subject-history.txt
+prompt.subject.historyRole=prompts/subject-history-role.txt
+prompt.subject.rephraseReview=prompts/subject-rephrase-review.txt
 prompt.subject.sim=prompts/subject-sim.txt
+prompt.subject.simRelated=prompts/subject-sim-related.txt
 
 # ── 主语分区层 + quest 主语探测（DESIGN-subject-node 分区节）──
 # 表开启 subject.on 后可经 /api/t/<id>/subject-restructure 把第一层重组为分区层：
 # 有主语分区节点（subject=主语名，add=null 不参与判定）+ 无主语节点——
 # add 落位按主语命中路由进分区（分区缺失懒创建；未命中/无主语进无主语节点）；
-# quest 三段式：①主语探测题（每主语一道，问「问题是否和该主语对象可能有关系」）→
+# quest 三段式：①候选主语的相关性探测和可选的类目判定 →
 # ②P ≥ quest.subjectGate 的主语分区并行下探（题面拼「主语：名 + 主语画像」公共信息）→
 # ③无主语节点一次全查；未命中主语只跑无主语节点。分区路由层永不参与层满降维。
 # prompt.quest.subjects 缺省（未配）=探测环节禁用，分区检索只跑无主语节点；非分区表不受影响。
 quest.subjectGate=0.6
+# 大表检索首层的候选预算。设为 0 保留全部主语。
+# 单次检索可传 includeSubjectTies=true 包含预算边界的同分组，或 fullSubjects=true 重查全部主语。
+quest.subjectLimit=16
+# 画像缺少依据时，候选相关性题可带一段匹配的分区原文。0 关闭摘录，仍保留本地筛选。
+quest.subjectExcerptChars=64
 # 主语探测和分区首层保留完整画像。更深层默认只带主语名和检索句，设为 true 恢复逐层重复画像。
 quest.repeatSubjectProfile=false
 prompt.quest.subjects=prompts/quest-subjects-prompt.txt
+# 大表点名检索时，分别判断是否完整覆盖该主语、是否要浏览一组记录。复用首轮的类目题与意图题。
+prompt.quest.subjectScope=prompts/quest-subject-scope.txt
+prompt.quest.subjectIntent=prompts/quest-subject-intent.txt
 
 # Zero-call compression on crossing a document-count milestone (noul only)
 compression.auto=false
@@ -254,3 +303,30 @@ prompt.placement.extra=prompts/placement-extra.txt
 placement.overlap=true
 prompt.placement.overlap=prompts/placement-overlap.txt
 prompt.placement.independent=prompts/placement-independent.txt
+
+# Empty-result retrieval: filter unvisited fallback memories on visited layers, one bounded batch.
+quest.pathFallback=false
+# 打开路径补检后，空返时在已命中的主语内核对遗漏原文。与路径兜底共用一批，0 关闭同主语补检。
+quest.subjectFallbackLimit=2
+
+quest.review=true
+prompt.docreview=prompts/doc-review.txt
+
+# Optional compact subject-zone routing for 12+ children, without category probes
+prompt.noul.search.wide=prompts/noul-search-wide.txt
+
+quest.compactNamedSubject=false
+
+quest.catVerify=false
+prompt.cat.verify=prompts/cat-verify.txt
+prompt.cat.sample=prompts/cat-sample.txt
+
+quest.borderReview=false
+# 补检后仍空返时复核唯一临界候选，复用 prompt.doc.border
+quest.emptyReview=false
+# 明确汇总请求按单条记录是否属于所问范围过滤
+quest.listFilter=false
+quest.listRoute=false
+prompt.list.route=prompts/list-route.txt
+prompt.doc.list=prompts/doc-list.txt
+prompt.doc.border=prompts/doc-border.txt

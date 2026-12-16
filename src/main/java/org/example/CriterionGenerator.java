@@ -27,7 +27,7 @@ import java.util.Map;
 public interface CriterionGenerator {
 
     /** 一次生成的产物与账单：branches 为空 = 生成方认为无值得生长的区分。每项 {name, add 属性解释,
-     *  subject 字面主语（可 null=判定面判无主语或已承接——生成端未注入 subject 规则；
+     *  subject 字面主语（未要求抽取或无法指明时为 null，
      *  仅 grow/extend 两类生成输出，reduce 系恒 null）}。 */
     final class GrowthResult {
         public final List<String[]> branches = new ArrayList<String[]>();   // 每项 {name, add 属性解释}
@@ -43,8 +43,7 @@ public interface CriterionGenerator {
      * @param siblings   现有兄弟分支（每项 {name, add 属性解释}，判据空回名字）——生成须与其不重叠
      * @param nearMisses 高分落选信号：本层未过落位门控但 P 值相对高的分支判据行——生成须避开这些相近含义
      * @param samples    落兜底的正文（同步生长时就是触发本条内容）
-     * @param injectSubject 主语口径注入开关：true=判定面判有主语但未承接，模板注入 subject 规则段与
-     *                      含 subject 字段的输出示例；false=判定面判无主语或已承接，subject 段整块不出现
+     * @param injectSubject 未命中已知主语时，随判据提取可指明的主语。允许返回空串。
      */
     GrowthResult generate(String parentName, String parentAdd,
                           List<String[]> siblings, List<String> nearMisses, List<String> samples, int maxNew,
@@ -97,6 +96,11 @@ public interface CriterionGenerator {
      * @param docs        增量 doc 正文（融合场景传空列表）
      */
     String generateProfile(String subjectName, String profile, List<String> docs) throws IOException;
+
+    /** 可选的联合模板在同一请求中生成画像与检索短语。旧生成器继续返回纯正文。 */
+    default String generateProfile(String subjectName, String profile, List<String> docs, String combinedTemplate) throws IOException {
+        return generateProfile(subjectName, profile, docs);
+    }
 
     /** openrouter chat completions 通用生成（与决策端点同平台不同端点，同一把 key）。 */
     final class OpenRouterGenerator implements CriterionGenerator {
@@ -224,30 +228,36 @@ public interface CriterionGenerator {
             return callModel("reduce-fix", parentName, prompt);
         }
 
-        /**
-         * 主语画像生成：模板渲染（{profile}=当前画像/组内画像列举、{docs}=增量正文编号行）→ chat
-         * completions，正文剥栅栏后即新画像（非 JSON，不解析 branches）。成功记 llm.gen 埋点
-         * （kind=subject-profile），失败由 postForContent 统一埋点后原样抛出。
-         */
         public String generateProfile(String subjectName, String profile, List<String> docs) throws IOException {
+            return generateProfile(subjectName, profile, docs, null);
+        }
+
+        /** 画像与检索短语共用一次生成，调用方校验依据并分开存储。 */
+        public String generateProfile(String subjectName, String profile, List<String> docs, String combinedTemplate) throws IOException {
             if (subjectProfileTemplate == null)
                 throw new IllegalStateException("主语画像提示词未配置: prompt.subject.profile");
+            String template = combinedTemplate == null ? subjectProfileTemplate : combinedTemplate;
+            // 增量模板逐行列出正文，省去逐条编号。旧模板的 {docs} 保持原格式。
+            boolean compact = template.contains("{records}");
             StringBuilder ds = new StringBuilder();
             if (docs != null) {
-                for (int i = 0; i < docs.size(); i++) ds.append(i + 1).append(". ").append(docs.get(i)).append('\n');
+                for (int i = 0; i < docs.size(); i++) {
+                    if (!compact) ds.append(i + 1).append(". ");
+                    ds.append(docs.get(i));
+                    if (!compact || i + 1 < docs.size()) ds.append('\n');
+                }
             }
-            String prompt = subjectProfileTemplate
+            String prompt = template.replace("{maxChars}", String.valueOf(profileMaxChars))
                     .replace("{subject}", subjectName)
                     .replace("{profile}", profile == null || profile.trim().isEmpty()
                             ? "（尚无——从下方新增内容概括）" : profile)
-                    .replace("{docs}", ds.length() == 0 ? "（无）\n" : ds.toString())
-                    .replace("{maxChars}", String.valueOf(profileMaxChars));
+                    .replace(compact ? "{records}" : "{docs}", ds.length() == 0 ? "（无）\n" : ds.toString());
             PostOutcome po = postForContent("subject-profile", subjectName, prompt);
             Map<String, Object> d = new java.util.LinkedHashMap<String, Object>();
             d.put("kind", "subject-profile");
             d.put("model", model);
             d.put("subject", subjectName);
-            d.put("profileLen", po.content.trim().length());
+            d.put(combinedTemplate == null ? "profileLen" : "outputChars", po.content.trim().length());
             String[] cap = Http.LAST_POST.get();
             Trace.record(traceTag, "llm.gen", "画像生成 · " + subjectName, d,
                     cap == null ? null : cap[1], cap == null ? null : cap[2],

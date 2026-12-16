@@ -195,6 +195,7 @@
   #q-submodes { margin-bottom: 8px; }
   #q-submodes .tab { padding: 2px 10px; font-size: 11.5px; }
   .q-sub { font-size: 12px; letter-spacing: 2px; color: #949daa; margin: 16px 0 8px; }
+  .q-scope { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0; font-size: 12px; color: #526079; }
   .chip { display: inline-block; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px;
     color: #4a3f19; background: #faf3e3; border: 1px solid #e4d3a7; border-radius: 99px;
     padding: 1px 10px; margin: 0 6px 6px 0; }
@@ -632,6 +633,11 @@
       'batch.done': '批量导入完成 · 成功 {ok} / 失败 {fail} / 共 {total}',
       'batch.rowFail': '#{index} · {error}',
       'quest.hits': '命中叶 · {n}', 'quest.fast': '⚡ 缓存直出 · 同款查询零模型调用',
+      'quest.subjects': '已探测 {n}/{total} 个主语',
+      'quest.activity': '线索较弱，已补选活跃主语，共探测 {n}/{total} 个',
+      'quest.ties': '还有 {n} 个同分候选未探测',
+      'quest.withTies': '含同分重查（首层最多 {q} 题）',
+      'quest.expand': '全部主语重查（首层最多 {q} 题）',
       'quest.rank': '排序文档 · {n}',
       'quest.scoreNoul': '（分数 = 命中叶数）', 'quest.scoreChoice': '（分数 = 路径各层胜出概率连乘）',
       'quest.noHitNoul': '没有叶过门（沿途 P(yes) 均低于门控 {gate}）',
@@ -639,6 +645,7 @@
       'quest.noDocs': '（无命中文档）', 'quest.trace': '判定轨迹（{n} 次请求）',
       'quest.dfStep': 'doc 过滤判定 · {kept}/{n} 过门 · 点击看每条内容',
             'quest.dfSummary': '🔍 doc 过滤 · 保留 {kept}/{total} · {calls} 次判定',
+      'quest.subjectFallback': '同主语原文补检 {total} 条，找回 {kept} 条',
             'quest.catScope': '📂 类目意图命中 @ {node} · 全量返回 {n} 条（未过滤）',
             'quest.catConfirm': '类目意图命中 @ {node}，子树共 {n} 条内容，全量返回量大（可能非本意）。确认全部返回？',
             'quest.dfConfirm': '本次检索命中 {n} 条待过滤内容，执行 doc 过滤将产生多次判定调用（有 token 花销）。是否继续？\n取消将返回未过滤结果。',
@@ -837,6 +844,11 @@
       'batch.done': 'Batch import done · {ok} ok / {fail} failed / {total} total',
       'batch.rowFail': '#{index} · {error}',
       'quest.hits': 'Hit leaves · {n}', 'quest.fast': '⚡ cached result · zero model calls',
+      'quest.subjects': 'Checked {n} of {total} subjects',
+      'quest.activity': 'Weak evidence. Checked {n} of {total} subjects including recent ones',
+      'quest.ties': '{n} equally ranked subjects were skipped',
+      'quest.withTies': 'Include ties (up to {q} first-level questions)',
+      'quest.expand': 'Search all subjects (up to {q} first-level questions)',
       'quest.rank': 'Ranked docs · {n}',
       'quest.scoreNoul': '(score = number of hit leaves)', 'quest.scoreChoice': '(score = product of win probabilities along the path)',
       'quest.noHitNoul': 'No leaf passed the gate (every P(yes) along the way is below {gate})',
@@ -844,6 +856,7 @@
       'quest.noDocs': '(no matching docs)', 'quest.trace': 'Decision trace ({n} requests)',
       'quest.dfStep': 'doc filter · {kept}/{n} kept · click to inspect each',
             'quest.dfSummary': '🔍 doc filter · kept {kept}/{total} · {calls} calls',
+      'quest.subjectFallback': 'Checked {total} other records for matched subjects, recovered {kept}',
             'quest.catScope': '📂 Category intent hit @ {node} · all {n} docs returned (unfiltered)',
             'quest.catConfirm': 'Category intent hit @ {node} with {n} docs in total; returning all is heavy and may be unintended. Return all?',
             'quest.dfConfirm': 'This query hits {n} docs to filter; running the filter costs extra decision calls (tokens). Continue?\nCancel returns unfiltered results.',
@@ -2442,7 +2455,7 @@
 
   let subjectsCache = [];
   let subjectRetryLeft = 0;   // 进表拉主语表失败后的静默重试余量（重试成功即回填画像）
-  const SIM_GATE_MARK = 0.85;   // subject.simGate 默认值：撞线行加 ⚠ 提示（配置值前端不可知，仅提示性标记）
+  const SIM_GATE_MARK = 0.85;   // 旧版接口未返回 subject.simGate 时使用的默认值
 
   // 主语表单一缓存：树行画像（subjectOf）与主语表面板共用；openTable 时预拉，编辑后即时同步
   function subjectOf(name) { return subjectsCache.find(s => s.name === name) || null; }
@@ -2515,17 +2528,27 @@
           '<span class="chip">' + esc(a.text) + ' <i>(' + a.count + ')</i>'
           + (a.text === s.name ? ' <i>正名</i>' : ' <b class="alias-x" data-s="' + i + '" data-t="' + esc(a.text) + '">✕</b>')
           + '</span>').join(' ');
+        const phrases = Object.entries(s.rephrases || {}).map(([term, source]) =>
+          esc(term) + ' ← ' + esc(source)).join('　');
+        const history = (s.history || []).map(h =>
+          '<span title="' + esc(h.source + ' ｜ ' + h.first + '、' + h.second) + '">'
+          + esc(h.term) + '（' + Number(h.score).toFixed(3) + '）</span>').join('　');
         const nodes = (s.nodes || []).map(n =>
           '<a class="subj-node" data-n="' + esc(n) + '">' + esc(n) + '</a>').join('、') || '（无承载判据节点）';
+        const simGate = s.simGate == null ? SIM_GATE_MARK : s.simGate;
         const simRows = Object.entries(s.sim || {}).map(([k, v]) =>
-          esc(k) + ' ' + v + (v >= SIM_GATE_MARK ? ' ⚠' : '')).join('；') || '（无）';
+          esc(k) + ' ' + v + (v >= simGate ? ' ⚠' : '')).join('；') || '（无）';
         return '<div class="subj-card">'
           + '<div class="subj-head"><b>' + esc(s.name) + '</b>'
-          + '<span class="subj-meta">doc ' + s.docCount + ' · 待消费 ' + s.pendingDocs + ' · 步长 ' + s.step + '</span></div>'
+          + '<span class="subj-meta">doc ' + s.docCount + ' · 待更新 ' + s.pendingDocs + ' / ' + s.step
+          + (s.profileReason ? ' · ' + esc(s.profileReason) : '') + '</span></div>'
           + '<div class="subj-aliases">' + aliasChips
           + ' <input class="alias-in" data-s="' + i + '" placeholder="加别名…" size="8"></div>'
           + '<textarea class="subj-profile" data-s="' + i + '" rows="3">' + esc(s.profile || '') + '</textarea>'
-          + '<div class="subj-foot">承载节点：' + nodes + ' ｜ 相似度（≥0.85 ⚠ 可融合）：' + simRows + '</div>'
+          + (phrases ? '<div class="subj-foot">等价描述（仅补候选，改动画像后清除）　' + phrases + '</div>' : '')
+          + (history ? '<div class="subj-foot">历史核验（悬停查看画像依据和记忆编号）　' + history + '</div>' : '')
+          + '<div class="subj-foot">承载节点：' + nodes + ' ｜ 已比对的相似度（≥' + esc(String(simGate))
+          + ' ⚠ 可融合' + (s.simMaxPeers > 0 ? '，每轮最多 ' + s.simMaxPeers + ' 个' : '') + '）　' + simRows + '</div>'
           + '<div class="subj-actions"><button class="subj-save" data-s="' + i + '">保存画像</button>'
           + '<button class="subj-del" data-s="' + i + '">删除主语</button></div>'
           + '</div>';
@@ -3416,19 +3439,21 @@
     qProg = null;
   }
 
-  async function runConsole() {
-    const text = $('#q-input').value.trim();
-    if (!text) { toast(T(consoleMode === 'add' ? 'q.emptyAdd' : 'q.emptySearch'), true); return; }
+  async function runConsole(retryQuery, scope) {
+    const retry = typeof retryQuery === 'string';
+    const adding = !retry && consoleMode === 'add';
+    const text = retry ? retryQuery : $('#q-input').value.trim();
+    if (!text) { toast(T(adding ? 'q.emptyAdd' : 'q.emptySearch'), true); return; }
     const out = $('#q-out');
     if (qProgEnabled) {
       let baseSeq = null;   // 预拉基线游标：快请求（检索）的事件在首轮轮询前就写完，不预拉会被首轮 maxSeq 基线整段吃掉
       try { baseSeq = (await api(T0() + '/trace?since=' + Number.MAX_SAFE_INTEGER)).maxSeq; } catch (e) { /* 拉不到退回首轮自建 */ }
-      qProgressStart(out, T(consoleMode === 'add' ? 'q.progAdd' : 'q.progQuest'), baseSeq);
+      qProgressStart(out, T(adding ? 'q.progAdd' : 'q.progQuest'), baseSeq);
     } else {
-      out.innerHTML = '<div class="loading">' + esc(T(consoleMode === 'add' ? 'q.loadingAdd' : 'q.loadingQuest')) + '</div>';
+      out.innerHTML = '<div class="loading">' + esc(T(adding ? 'q.loadingAdd' : 'q.loadingQuest')) + '</div>';
     }
     try {
-      if (consoleMode === 'add') {
+      if (adding) {
         let docs;
         if (addSub === 'batch') {          // 批量：空行分隔；段内换行属于该条内容，ID 自动生成
           docs = text.split(/\n[ \t]*\n/).map(s => s.trim()).filter(s => s.length)
@@ -3451,7 +3476,7 @@
           else renderAddBatch(d);
         }
       } else {
-        await runQuest(text);
+        await runQuest(text, retry ? scope : null);
       }
     } catch (e) {
       qProgressStop();
@@ -3461,20 +3486,24 @@
 
   // 检索 + doc 过滤超量确认流：confirmRequired=true 时弹框问用户是否花这笔判定调用，
   // 确认带 confirm=true 重发执行过滤；取消直接渲染未过滤结果（响应里 ranked 本就保持全量）
-  async function runQuest(text) {
-    let d = await apiSend(T0() + '/quest', 'POST', { query: text });
+  async function runQuest(text, scope) {
+    const table = T0();
+    const search = confirm => apiSend(table + '/quest', 'POST', {
+      query: text, fullSubjects: scope === 'all', includeSubjectTies: scope === 'ties', confirm
+    });
+    let d = await search(false);
     if (d.catScope && d.docFilter && d.docFilter.confirmRequired) {
       // 类目命中子树超预算（复用 confirmRequired 标志）：确认后全量返回（无 doc 过滤）
       if (await confirmDialog(Tf('quest.catConfirm', { n: d.catScopeDocs || 0, node: d.catScope }))) {
-        d = await apiSend(T0() + '/quest', 'POST', { query: text, confirm: true });
+        d = await search(true);
       }
     } else if (d.docFilter && d.docFilter.confirmRequired) {
       if (await confirmDialog(Tf('quest.dfConfirm', { n: d.docFilter.total || 0 }))) {
-        d = await apiSend(T0() + '/quest', 'POST', { query: text, confirm: true });
+        d = await search(true);
       }
     }
     await qProgressFinish();
-    renderQuest(d);
+    if (table === T0()) renderQuest(d);
   }
 
   // 批量导入进度条：与延伸进度条同一套视觉（ext-track/ext-fill），按分片推进
@@ -3548,15 +3577,16 @@
   function traceHtml(steps) {
     let html = '<details class="judge"><summary>' + esc(Tf('add.trace', { n: steps.length })) + '</summary>';
     for (const s of steps) {
-      if (s.node === 'DOC_FILTER' && s.docs && s.docs.length) {
+      if (s.docs && s.docs.length) {
         // doc 过滤批次：可再展开看每条 doc 的原文与判定（含被滤掉的——ranked 只露过门内容）
         const kept = s.docs.filter(x => x.kept).length;
         html += '<details class="judge" style="margin:4px 0 4px 14px"><summary><b>' + (s.supplement ? esc(s.supplement) : s.fallbackReason ? '根兜底补检 · ' + esc(s.fallbackReason) : '@DOC_FILTER') + '</b> ' +
             esc(Tf('quest.dfStep', { kept: kept, n: s.docs.length })) +
+            (s.gate != null ? ' · ≥ ' + (+s.gate).toFixed(2) : '') +
             ' <span class="dim">[' + s.latencyMs + 'ms · in ' + s.inputTokens + ' / out ' + s.outputTokens + ']</span></summary>';
         for (const dd of s.docs) {
           html += '<div class="q-step"><span class="doc-id">' + esc(dd.docId) + '</span> ' +
-              '<span class="dim">P ' + (dd.p == null ? '—' : (+dd.p).toFixed(2)) + (dd.kept ? ' ✓过门' : ' ✗滤除') + '</span>' +
+              '<span class="dim">P ' + (dd.p == null ? '—' : (+dd.p).toFixed(3)) + (dd.kept ? ' ✓过门' : ' ✗滤除') + '</span>' +
               '<div class="doc-content">' + esc(dd.content || '') + '</div></div>';
         }
         html += '</details>';
@@ -3642,6 +3672,16 @@
   function renderQuest(d) {
     let html = '<div class="q-sub">' + esc(Tf('quest.hits', { n: d.matchedLeaves.length || 0 })) +
         (d.fastPath ? '<span class="fast-badge">' + esc(T('quest.fast')) + '</span>' : '') + '</div>';
+    const scope = d.subjectRoute;
+    if (scope && scope.limited) {
+      html += '<div class="q-scope">' +
+          esc(Tf(scope.activityFallback ? 'quest.activity' : 'quest.subjects', { n: scope.candidates, total: scope.total })) +
+          (scope.skippedTies ? '<span>' + esc(Tf('quest.ties', { n: scope.skippedTies })) + '</span>' : '') +
+          (scope.tieQuestions ? '<button type="button" class="btn" id="q-with-ties">' +
+          esc(Tf('quest.withTies', { q: scope.tieQuestions })) + '</button>' : '') +
+          '<button type="button" class="btn" id="q-full-subjects">' +
+          esc(Tf('quest.expand', { q: scope.fullQuestions })) + '</button></div>';
+    }
     html += d.matchedLeaves.length
         ? '<div>' + d.matchedLeaves.map(l => '<span class="chip">' + esc(l) + '</span>').join('') + '</div>'
         : '<div class="q-none">' + esc(Tf(state.mode === 'choice'
@@ -3665,10 +3705,25 @@
       html += '<div class="q-sub"><span class="dim">' + esc(Tf('quest.dfUnfiltered', { n: df.total || 0 })) + '</span></div>';
     } else if (df && df.calls > 0) {
       html += '<div class="q-sub"><span class="dim">' + esc(Tf('quest.dfSummary', { kept: df.kept || 0, total: df.total || 0, calls: df.calls || 0 })) + '</span></div>';
+      if (df.subjectFallbackTotal) html += '<div class="q-sub">' + esc(Tf('quest.subjectFallback', {
+        kept: df.subjectFallbackKept, total: df.subjectFallbackTotal
+      })) + '</div>';
     }
     html += traceHtml(d.steps);
     html += '<div class="q-meta" style="margin-top:10px">' + esc(d.stats || '') + '</div>';
     $('#q-out').innerHTML = html;
+    const expand = $('#q-full-subjects'), ties = $('#q-with-ties');
+    if (expand) {
+      const table = T0();
+      const retry = mode => {
+        if (table !== T0()) return;
+        expand.disabled = true;
+        if (ties) ties.disabled = true;
+        runConsole(d.query, mode);
+      };
+      expand.onclick = () => retry('all');
+      if (ties) ties.onclick = () => retry('ties');
+    }
   }
 
   // ── 语言切换 ───────────────────────────────────────────────────
